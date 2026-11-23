@@ -1,6 +1,6 @@
 # State preparation results
 
-Snapshot: **11 November 2026**. The manifest covers **58 saved records** and the comparison inputs.
+Snapshot: **23 November 2026**. The manifest covers **58 saved records** and the comparison inputs.
 
 ## Canonical preparation and harness results
 
@@ -72,8 +72,8 @@ IBM models use captured calibration data. Some IQM models use generic or synthet
 | ame43 | [34](../../quantum_circuits/ame43/ibm_heron_r2/results.json) | [37](../../quantum_circuits/ame43/ibm_heron_r3/results.json) | [20](../../quantum_circuits/ame43/ibm_nighthawk/results.json) | [20](../../quantum_circuits/ame43/iqm_garnet/results.json) | [22](../../quantum_circuits/ame43/iqm_emerald/results.json) | [50](../../quantum_circuits/ame43/iqm_sirius/results.json) |
 | ame44 | [12](../../quantum_circuits/ame44/ibm_heron_r2/results.json) | [12](../../quantum_circuits/ame44/ibm_heron_r3/results.json) | [8](../../quantum_circuits/ame44/ibm_nighthawk/results.json) | [8](../../quantum_circuits/ame44/iqm_garnet/results.json) | [8](../../quantum_circuits/ame44/iqm_emerald/results.json) | [20](../../quantum_circuits/ame44/iqm_sirius/results.json) |
 | ame64 | [50](../../quantum_circuits/ame64/ibm_heron_r2/results.json) | [50](../../quantum_circuits/ame64/ibm_heron_r3/results.json) | [33](../../quantum_circuits/ame64/ibm_nighthawk/results.json) | [33](../../quantum_circuits/ame64/iqm_garnet/results.json) | [33](../../quantum_circuits/ame64/iqm_emerald/results.json) | [50](../../quantum_circuits/ame64/iqm_sirius/results.json) |
-| Bruzda60 | [148](../../quantum_circuits/Bruzda60/ibm_heron_r2/results.json) | [148](../../quantum_circuits/Bruzda60/ibm_heron_r3/results.json) | [94](../../quantum_circuits/Bruzda60/ibm_nighthawk/results.json) | [89](../../quantum_circuits/Bruzda60/iqm_garnet/results.json) | [95](../../quantum_circuits/Bruzda60/iqm_emerald/results.json) | [134](../../quantum_circuits/Bruzda60/iqm_sirius/results.json) |
-| Casas36 | [84](../../quantum_circuits/Casas36/ibm_heron_r2/results.json) | [84](../../quantum_circuits/Casas36/ibm_heron_r3/results.json) | [57](../../quantum_circuits/Casas36/ibm_nighthawk/results.json) | [48](../../quantum_circuits/Casas36/iqm_garnet/results.json) | [54](../../quantum_circuits/Casas36/iqm_emerald/results.json) | [111](../../quantum_circuits/Casas36/iqm_sirius/results.json) |
+| Bruzda60 | [105](../../quantum_circuits/Bruzda60/ibm_heron_r2/results.json) | [105](../../quantum_circuits/Bruzda60/ibm_heron_r3/results.json) | [94](../../quantum_circuits/Bruzda60/ibm_nighthawk/results.json) | [89](../../quantum_circuits/Bruzda60/iqm_garnet/results.json) | [95](../../quantum_circuits/Bruzda60/iqm_emerald/results.json) | [134](../../quantum_circuits/Bruzda60/iqm_sirius/results.json) |
+| Casas36 | [47](../../quantum_circuits/Casas36/ibm_heron_r2/results.json) | [47](../../quantum_circuits/Casas36/ibm_heron_r3/results.json) | [47](../../quantum_circuits/Casas36/ibm_nighthawk/results.json) | [48](../../quantum_circuits/Casas36/iqm_garnet/results.json) | [54](../../quantum_circuits/Casas36/iqm_emerald/results.json) | [111](../../quantum_circuits/Casas36/iqm_sirius/results.json) |
 
 Values count native two-qubit operations. Sirius counts include MOVE operations as well as CZ.
 A `success_estimate` in a record is a model output, not a measured fidelity.
