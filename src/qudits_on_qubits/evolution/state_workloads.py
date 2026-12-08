@@ -26,8 +26,14 @@ from .targets import controlled_z_d, fourier_d
 
 GRAPH_STATES = ("two_qutrit", "ghz3", "ame43")
 QUTRIT_BENCHMARKS = ("aharonov3", "dicke4", "cluster4", "aklt4")
-AME_DIMENSIONS = {"ame45": 5, "ame47": 7, "ame48": 8}
+AME_DIMENSIONS = {"ame45": 5, "ame47": 7, "ame48": 8, "ame53": 3, "ame55": 5}
 AME_GRAPH_EDGES = ((0, 1, 1), (1, 2, 1), (2, 3, 1), (3, 0, 2))
+PHASE_GRAPH_EDGES = {
+    "ame45": AME_GRAPH_EDGES, "ame47": AME_GRAPH_EDGES,
+    "ame53": tuple((k, (k + 1) % 5, 1) for k in range(5)),
+    "cluster4": ((0, 1, 1), (1, 2, 1), (2, 3, 1)),
+}
+PHASE_GRAPH_EDGES["ame55"] = PHASE_GRAPH_EDGES["ame53"]
 GENERATED_BASELINES = QUTRIT_BENCHMARKS + tuple(AME_DIMENSIONS)
 # One representative of each local-unitary class: Bruzda60 is LU-equivalent to Pandya60, and
 # HZ_rotated288_real to HZ96. With free encodings, the equivalent states are the same problem.
@@ -58,7 +64,8 @@ def layout(name):
     if name == AME64:
         return 6, 4, 2
     if name in AME_DIMENSIONS:
-        return 4, AME_DIMENSIONS[name], 3
+        d = AME_DIMENSIONS[name]
+        return (5 if name in ("ame53", "ame55") else 4), d, (d - 1).bit_length()
     if name in QUTRIT_BENCHMARKS:
         return (3 if name == "aharonov3" else 4), 3, 2
     if name not in GRAPH_STATES:
@@ -122,20 +129,20 @@ def _gf8_times_w(x: int) -> int:
     return (x << 1) ^ (0b1011 if x & 4 else 0)
 
 
-@lru_cache(maxsize=3)
+@lru_cache(maxsize=len(AME_DIMENSIONS))
 def _ame_benchmark_vector(name: str) -> np.ndarray:
     """Return the AME target with party 0 as the lowest digit."""
-    d = AME_DIMENSIONS[name]
+    n, d, _ = layout(name)
     if d == 8:
         vector = np.zeros(8**4, dtype=complex)
         for a in range(8):
             for b in range(8):
                 vector[a + 8 * b + 64 * (a ^ b) + 512 * (a ^ _gf8_times_w(b))] = 1 / 8
     else:
-        indices = np.arange(d**4)
-        digits = [(indices // d**k) % d for k in range(4)]
-        phase = sum(weight * digits[a] * digits[b] for a, b, weight in AME_GRAPH_EDGES)
-        vector = np.exp(2j * np.pi * phase / d) / d**2
+        indices = np.arange(d**n)
+        digits = [(indices // d**k) % d for k in range(n)]
+        phase = sum(weight * digits[a] * digits[b] for a, b, weight in PHASE_GRAPH_EDGES[name])
+        vector = np.exp(2j * np.pi * phase / d) / np.sqrt(d**n)
     vector.setflags(write=False)
     return vector
 
@@ -239,18 +246,18 @@ def describe(name, encoding_mode):
                  "Qubits 2k and 2k+1 hold party k; level j is the two-bit word j (bit 0 on qubit 2k)."]
     elif name in AME_DIMENSIONS:
         unit, units = "party", "parties"
-        lines = [f"Prepare the AME(4,{d}) state with four parties of {d} levels on 12 qubits from physical zero."]
+        lines = [f"Prepare the AME({n},{d}) state on {n * q} qubits from physical zero."]
         if d == 8:
             lines += ["The target is (1/8) sum over a, b in GF(8) of |a, b, a+b, a+wb>.",
                       "Use GF(8) with w^3 = w + 1. Field addition is bitwise XOR.",
                       "The three-bit word j represents j0+j1*w+j2*w^2."]
         else:
             lines += ["Start each party in the equal superposition of its levels.",
-                      f"Apply CZ_d gates on graph edges {AME_GRAPH_EDGES}.",
+                      f"Apply CZ_d gates on graph edges {PHASE_GRAPH_EDGES[name]}.",
                       "Each tuple gives two parties and a weight modulo d.",
                       "A weight-t CZ_d gives |j,k> the phase exp(2*pi*i*t*j*k/d)."]
         lines += ["Each party and each pair of parties is maximally entangled with the rest.",
-                  "Qubits 3k, 3k+1 and 3k+2 hold party k. Level j uses the binary word j."]
+                  f"Party k uses {q} qubits from index {q}k. Level j uses the binary word j."]
     elif name in QUTRIT_BENCHMARKS:
         unit, units = "qutrit", "qutrits"
         definition = {

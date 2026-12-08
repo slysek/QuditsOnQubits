@@ -304,6 +304,8 @@ STATE_CHOICES = (("ghz3", "GHZ3 graph state: 3 qutrits on 6 qubits"),
                  ("aklt4", "Spin-1 AKLT state on a ring: 4 qutrits on 8 qubits"),
                  ("ame45", "AME(4,5): 4 parties on 12 qubits with 3 unused levels per block"),
                  ("ame47", "AME(4,7): 4 parties on 12 qubits with 1 unused level per block"),
+                 ("ame53", "AME(5,3) on 10 qubits"),
+                 ("ame55", "AME(5,5) on 15 qubits"),
                  ("ame48", "AME(4,8): 4 parties on 12 qubits with no unused levels"))
 ENCODING_CHOICES = (("fixed", "keep the baseline encoding of each party (qutrit or AME(4,6) party)"),
                     ("free", "fit one encoding per party; the decoder cost is reported apart"))
@@ -332,7 +334,7 @@ def _search_settings(states, skeleton, single):
     so one restart is the default there.
     """
     ame46 = any(state in AME46_STATES for state in states)
-    slow = ame46 or any(state in ("ame43", "dicke4", "cluster4", "aklt4", "ame45", "ame47", "ame48") for state in states)
+    slow = ame46 or any(state in ("ame43", "dicke4", "cluster4", "aklt4", "ame45", "ame47", "ame48", "ame53", "ame55") for state in states)
     options = []
     if not single:
         options += ["--workers", str(ask_int("Parallel workers", 4, 1, MAX_WORKERS,

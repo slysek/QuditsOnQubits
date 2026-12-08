@@ -22,7 +22,7 @@ from .encodings import canonical_encoding
 from .evaluator import evaluate
 from .models import EvaluationTask
 from .state_workloads import (
-    AME_GRAPH_EDGES, GENERATED_BASELINES, _gf8_times_w, _prepare, build_workload, encoded_target, evaluate_workload, layout,
+    PHASE_GRAPH_EDGES, GENERATED_BASELINES, _gf8_times_w, _prepare, build_workload, encoded_target, evaluate_workload, layout,
 )
 from .targets import controlled_z_d, fourier_d
 
@@ -50,8 +50,7 @@ def _phase_graph_reference(state: str) -> QuantumCircuit:
     circuit = QuantumCircuit(q * n, name=state)
     for party in range(n):
         circuit.compose(preparation, range(q * party, q * (party + 1)), inplace=True)
-    edges = ((0, 1, 1), (1, 2, 1), (2, 3, 1)) if state == "cluster4" else AME_GRAPH_EDGES
-    for left, right, weight in edges:
+    for left, right, weight in PHASE_GRAPH_EDGES[state]:
         for a in range(q):
             for b in range(q):
                 circuit.cp(2 * np.pi * weight * 2**(a + b) / d, q * left + a, q * right + b)
@@ -61,7 +60,7 @@ def _phase_graph_reference(state: str) -> QuantumCircuit:
 def _state_reference(state: str) -> QuantumCircuit:
     """Build a canonical reference with U and CZ gates and no additional qubits."""
     n, _, q = layout(state)
-    if state in ("cluster4", "ame45", "ame47"):
+    if state in PHASE_GRAPH_EDGES:
         circuit = _phase_graph_reference(state)
     elif state == "ame48":
         circuit = QuantumCircuit(12, name=state)
@@ -114,7 +113,7 @@ def ensure_state_baseline(state: str, output: Path) -> None:
     (output / "manifest.json").write_bytes(_json({
         "configuration": {"state": state, "method": "canonical_direct", "tolerance": TOLERANCE,
                           "reference": ("gf8_linear" if state == "ame48" else "qudit_graph"
-                                        if state in ("cluster4", "ame45", "ame47") else "schmidt_isometries"),
+                                        if state in PHASE_GRAPH_EDGES else "schmidt_isometries"),
                           "seed_transpiler": 0},
         "versions": {"numpy": np.__version__, "qiskit": qiskit.__version__}, "files": files,
     }))
