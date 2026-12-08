@@ -61,6 +61,23 @@ def test_two_qutrit_record_reaches_the_ideal_bell_value():
     assert all(sum(cost) <= 4 for cost in local_cx.values())
 
 
+def test_a_trailing_local_gate_keeps_the_ideal_bell_value():
+    # ame43 has spectator parties, so this also checks the leakage detector after the suffix.
+    bell_prep = _bell_prep()
+    for state, ideal_value in (("two_qutrit", 6), ("ame43", 8)):
+        record = Path(__file__).parents[1] / "quantum_circuits" / state / "logical"
+        prep, encodings = bell_prep.read_record(record, state)
+        n, _, q = bell_prep.layout(state)
+        shifted, shifted_encodings = prep.copy(), []
+        for k in range(n):
+            gate = random_unitary(4, seed=10 + k).data
+            shifted.unitary(gate, [k * q, k * q + 1])
+            shifted_encodings.append(gate @ encodings[k])
+        circuits, _ = bell_prep.setting_circuits(state, shifted, shifted_encodings)
+        ideal = bell_prep.ideal_bell(state, circuits)
+        assert abs(ideal["conditional"] - ideal_value) < 1e-6 and ideal["leakage_rate"] < 1e-12
+
+
 def test_bell_values_match_the_reference_evaluation():
     from qudits_on_qubits.bell_measurements.postprocessing import evaluate_reference_bell_values_from_counts
 

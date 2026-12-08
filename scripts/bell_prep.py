@@ -84,7 +84,9 @@ def split_suffix(prep, n, q):
 
 
 def measurement_unitary(encoding, observable, suffix):
-    """Return M with M S E v_j = |j> and M S leak = |3> (S = suffix, v_j = eigenvector of outcome j)."""
+    """Return M with M S^dag E v_j = |j> and M S^dag leak = |3> (S = suffix, v_j = eigenvector of outcome j).
+
+    The trunk stops before the suffix, so it gives S^dag times the state of the record."""
     basis, _ = ordered_qutrit_eigenbasis(np.asarray(observable, dtype=complex))
     leak = complete_isometry_to_unitary(encoding)[:, 3]
     return np.column_stack([encoding @ basis, leak]).conj().T @ suffix
