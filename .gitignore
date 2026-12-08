@@ -54,3 +54,16 @@ CLAUDE.md
 GEMINI.md
 # Anchored: "locks" is a plausible future project directory name.
 /locks/
+
+# LaTeX sources and build files do not go in this repository.
+*.tex
+*.aux
+*.bbl
+*.blg
+*.fdb_latexmk
+*.fls
+*.nav
+*.out
+*.snm
+*.synctex.gz
+*.toc
