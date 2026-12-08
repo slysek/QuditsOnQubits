@@ -100,3 +100,21 @@ def test_discovery_accepts_a_new_dimension_without_an_existing_baseline(tmp_path
                                      encoding_mode="free", families=1, polish_seconds=0)
     assert report["status"] == "completed"
     assert report["method"] == "canonical_direct"
+
+
+@pytest.mark.parametrize("state,d,width", (("ame53", 3, 10), ("ame55", 5, 15)))
+def test_five_party_ring_reference(tmp_path, state, d, width):
+    assert state_workloads.layout(state) == (5, d, width // 5)
+    tensor = state_workloads.logical_state(state).reshape((d,) * 5)
+    for pair in combinations(range(5), 2):
+        axes = [*pair, *(i for i in range(5) if i not in pair)]
+        matrix = tensor.transpose(axes).reshape(d**2, -1)
+        np.testing.assert_allclose(matrix @ matrix.conj().T, np.eye(d**2) / d**2, atol=1e-14)
+    circuit, encoding, _, metrics = oe_run._source(tmp_path / state, state, oe_run.method_for(state, "estar_direct"))
+    assert metrics["strict_valid"] and metrics["cz_count"] <= MAX_SKELETON_CZ
+    path = tmp_path / "candidate.py"
+    path.write_text("CANDIDATE = " + repr(oe_run.candidate_from_circuit(circuit)))
+    assert state_workloads.evaluate_workload(state, load_candidate(path, expected_qubits=width), encoding)["strict_valid"]
+    description, _ = state_workloads.describe(state, "fixed")
+    assert f"AME(5,{d})" in description
+    assert state in dict(harness.STATE_CHOICES)

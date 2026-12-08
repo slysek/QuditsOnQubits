@@ -16,8 +16,7 @@ MAX_OPERATIONS = 512
 MAX_ANGLE = 1_000_000.0
 # A free-encoding AME(4,6) skeleton with 128 CZs has 3 * 12 + 6 * (128 + 52) = 1116 angles.
 MAX_ANGLES = 4096
-# Qutrit states use 4, 6 or 8 qubits; an AME(4,6) state uses 12.
-WIDTHS = (4, 6, 8, 12)
+WIDTHS = (4, 6, 8, 10, 12, 15)
 
 
 def _angle(value):
@@ -41,7 +40,7 @@ def _wire(value, width):
 def candidate_from_circuit(circuit):
     """Return the literal data for a U/U3/CZ circuit."""
     if not isinstance(circuit, QuantumCircuit) or circuit.num_qubits not in WIDTHS:
-        raise ValueError("The circuit must have 4, 6, 8 or 12 qubits")
+        raise ValueError("The circuit must have 4, 6, 8, 10, 12 or 15 qubits")
     if circuit.num_ancillas or circuit.num_clbits or circuit.num_vars or circuit.num_parameters:
         raise ValueError("The circuit must have no ancillas, classical bits or parameters")
     operations = []
@@ -91,7 +90,7 @@ def _circuit(value, expected_qubits):
 
 def _check_width(expected_qubits):
     if isinstance(expected_qubits, bool) or not isinstance(expected_qubits, int) or expected_qubits not in WIDTHS:
-        raise ValueError("The circuit width must be 4, 6, 8 or 12 qubits")
+        raise ValueError("The circuit width must be 4, 6, 8, 10, 12 or 15 qubits")
 
 
 def _read_literal(path):
