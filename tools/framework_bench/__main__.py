@@ -33,7 +33,7 @@ from .ame46_pipeline import (
 from .analysis import build_report
 from .arm_deepmind import run_deepmind_conf
 from .arm_claude_team import run_claude_team
-from .arm_ga import ga_explore_prob_for_instance, run_ga_map_elites
+from .arm_ga import DEFAULT_ISLANDS, ga_explore_prob_for_instance, run_ga_map_elites
 from .arm_solo import run_solo
 from .arm_swarm import run_swarm
 from .llm import (
@@ -62,6 +62,7 @@ DEFAULT_SPECS_ROOT = Path("artifacts/framework_bench/specs")
 DEFAULT_INSTANCES = {
     "bruzda60": "Bruzda60",
     "ame46_routed": "Bruzda60@ibm_heron_r3",
+    "ame46_bellu": "Casas36",
     "qrom": "pair12-b32-wide",
     "croute": "cr64-grid8",
 }
@@ -109,7 +110,7 @@ def cmd_prepare_specs(args: argparse.Namespace) -> int:
             targets.insert(0, ("bruzda60", state))
     for problem, instance in targets:
         dest = root / problem / instance
-        needs_targets = problem in ("bruzda60", "ame46_routed") and instance.split("@", 1)[0] in AME46_STATES
+        needs_targets = problem in ("bruzda60", "ame46_routed", "ame46_bellu") and instance.split("@", 1)[0] in AME46_STATES
         meta = prepare_spec(
             problem,
             dest,
@@ -140,7 +141,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         objective = args.objective if problem == "ame46_routed" else "cz"
         spec_dir = specs_root / spec_bucket(problem, objective, args.min_fidelity) / instance
         if not (spec_dir / "meta.json").is_file():
-            needs_targets = problem in ("bruzda60", "ame46_routed") and instance.split("@", 1)[0] in AME46_STATES
+            needs_targets = problem in ("bruzda60", "ame46_routed", "ame46_bellu") and instance.split("@", 1)[0] in AME46_STATES
             prepare_spec(
                 problem,
                 spec_dir,
@@ -241,6 +242,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                         problem=problem, spec_dir=spec_dir, run_dir=run_dir, ledger=ledger,
                         worker=worker, orchestrator=orch, rounds=args.ga_rounds,
                         iterations_per_round=args.ga_iters, session_seconds=args.session_seconds,
+                        num_islands=args.ga_islands,
                         seed=seed, parallel_islands=args.parallel, explore_prob=explore_prob,
                         seed_dir=seed_dir, qarena_dir=args.qarena_dir,
                     )
@@ -372,7 +374,7 @@ def build_parser() -> argparse.ArgumentParser:
     prep.set_defaults(func=cmd_prepare_specs)
 
     ver = sub.add_parser("verify", help="Verify one artifact against a frozen specification.")
-    ver.add_argument("--problem", choices=("bruzda60", "ame46_routed", "qrom", "croute"), required=True)
+    ver.add_argument("--problem", choices=("bruzda60", "ame46_routed", "ame46_bellu", "qrom", "croute"), required=True)
     ver.add_argument("--spec-dir", type=Path, required=True)
     ver.add_argument("--artifact", type=Path, required=True)
     ver.add_argument("--qarena-dir", type=Path)
@@ -381,7 +383,7 @@ def build_parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="Run clean-room benchmark trials.")
     run.add_argument("--output", type=Path, required=True)
     run.add_argument("--specs-dir", type=Path, default=DEFAULT_SPECS_ROOT)
-    run.add_argument("--problem", choices=("bruzda60", "ame46_routed", "qrom", "croute"), action="append", required=True)
+    run.add_argument("--problem", choices=("bruzda60", "ame46_routed", "ame46_bellu", "qrom", "croute"), action="append", required=True)
     run.add_argument("--instance", help="Override default instance for the selected problem.")
     run.add_argument("--arm", choices=("solo", "ga_map_elites", "deepmind_conf", "swarm", "claude_team"), action="append", required=True)
     run.add_argument("--seed", type=int, action="append", default=None)
@@ -406,6 +408,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--solo-orchestrator", action="store_true")
     run.add_argument("--ga-rounds", type=int, default=4)
     run.add_argument("--ga-iters", type=int, default=3)
+    run.add_argument("--ga-islands", type=int, default=DEFAULT_ISLANDS, help="Number of GA islands (one worker session per island and iteration).")
     run.add_argument(
         "--ga-explore-prob",
         type=float,

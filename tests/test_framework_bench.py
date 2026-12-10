@@ -1970,3 +1970,26 @@ def test_claude_team_reads_reset_clock(monkeypatch):
     monkeypatch.setattr(team.time, "time", now.timestamp)
     assert team._retry_at("You've hit your 5-hour limit · resets 12:30am (UTC)") == now.timestamp() + 2701
     assert team._retry_at("Rate limit reached") == now.timestamp() + 300
+
+
+def test_parse_families_pads_fallback_to_island_count():
+    from tools.framework_bench.arm_ga import _parse_families
+
+    assert len(_parse_families("not json", 8)) == 8
+    assert len(_parse_families('[{"name": "a", "strategy": "s"}]', 6)) == 6
+
+
+def test_cli_ga_islands_flag_sets_island_count(tmp_path: Path):
+    specs = tmp_path / "specs"
+    assert bench_main(["prepare-specs", "--specs-dir", str(specs), "--ame46-targets", str(tmp_path / "missing.npz"),
+                       "--croute-instance", "cr-path3"]) == 0
+    out = tmp_path / "islands_run"
+    rc = bench_main([
+        "run", "--output", str(out), "--specs-dir", str(specs),
+        "--problem", "croute", "--instance", "cr-path3", "--arm", "ga_map_elites",
+        "--seed", "0", "--worker-backend", "mock", "--orchestrator-backend", "mock",
+        "--ga-rounds", "1", "--ga-iters", "1", "--ga-islands", "6", "--parallel", "6",
+    ])
+    assert rc == 0
+    logs = sorted(p.name for p in (out / "croute_cr-path3_ga_map_elites_s0" / "logs").glob("r1_i*_it1"))
+    assert logs == [f"r1_i{i}_it1" for i in range(6)]

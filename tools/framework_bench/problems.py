@@ -1,6 +1,6 @@
 """Frozen problem specifications and external verifiers for framework benchmarks.
 
-Supports three benchmark families plus small debug instances:
+Supports four benchmark families (plus ame46_bellu: Bell pairs + two-qudit gate for AME(4,6)) plus small debug instances:
 - bruzda60 (and debug two_qutrit): exact qubit state preparation for encoded qudits.
 - qrom: coherent table lookup (QArena qrom specification).
 - croute: nearest-neighbor grid routing (QArena croute specification).
@@ -52,6 +52,7 @@ STATE_MAX_OPS = 50_000
 AME46_STATES = ("Bruzda60", "Pandya60prime", "HZ96", "Casas36")
 ROUTED_OBJECTIVES = ("cz", "succ")
 STATE_PROBLEMS = ("bruzda60", "ame46_routed")
+BELLU_ARCHITECTURES = ("ibm_heron_r2", "iqm_garnet")
 
 
 def spec_bucket(problem: str, objective: str = "cz", min_fidelity: float | None = None) -> str:
@@ -380,6 +381,43 @@ def _problem_markdown(
             "A fast C-backed statevector helper is mounted at `/opt/bench/fast_sim.py` (`simulate_u_cz`, `FastAnsatz`).\n"
             "Submit artifacts for official verification with the host submit tool.\n"
         )
+    if problem == "ame46_bellu":
+        enc_rule = (
+            "Supply `encodings` with shape [2, 8, 6, 2] (last axis [real, imag]). "
+            "Each matrix is an 8 x 6 isometry (E^dagger E = I_6) within 1e-10."
+            if encoding_mode == "free"
+            else "Both encodings are the fixed canonical binary encoding (level j -> |j> on 3 qubits). Do not supply `encodings`."
+        )
+        return (
+            f"# Benchmark: AME(4,6) Bell-pair plus Gate Decomposition ({instance})\n\n"
+            f"Target: the AME(4,6) state {instance} (parties A,B,C,D = 0,1,2,3, 6 levels each, 12 qubits). "
+            "Write it as two Bell pairs (A,C) and (B,D) followed by a two-qudit gate U on (A,B):\n"
+            "`|T> = (U_AB x I_CD) |Phi>_AC |Phi>_BD`, with `U[a + 6*b, c + 6*d] = 6 * T[a, b, c, d]` "
+            "(36 x 36 unitary, T normalized to norm 1).\n"
+            "Files: `/spec/tensor.npy` (T) and `/spec/U.npy` (U).\n\n"
+            "## Rules\n"
+            "- Party k occupies qubits 3*k to 3*k+2. Qubit 0 is the lowest bit.\n"
+            f"- Encoding mode: `{encoding_mode}`. Two encodings are shared: E0 for qudit 1 (party A uses E0, party C uses conj(E0)) "
+            f"and E1 for qudit 2 (party B uses E1, party D uses conj(E1)). The input and the output of the gate use the same encoding. {enc_rule}\n"
+            "- Allowed gates: `[\"u\", q, theta, phi, lam]` and `[\"cz\", a, b]`.\n"
+            "- `bell_ops` act on wires 0..11. A CZ is allowed only inside one Bell block: "
+            "`(a // 3) % 2 == (b // 3) % 2`.\n"
+            "- `u_ops` act on wires 0..5 only (parties A and B).\n"
+            "- Check 1 (Bell): the state of `bell_ops` equals the encoded Bell pairs, error and leakage <= 1e-10.\n"
+            "- Check 2 (gate): the 64 x 64 unitary G of `u_ops` satisfies `G J = phase * J U` on the code space, "
+            "with `J[xA + 8*xB, a + 6*b] = E0[xA, a] * E1[xB, b]`. Error and leakage (Frobenius norm / 6) <= 1e-10.\n"
+            "- Check 3 (state): the full circuit `bell_ops` then `u_ops` prepares the encoded target, error and leakage <= 1e-10.\n"
+            "- Primary cost: minimize `cz_count = cz_bell + cz_u`. Tie-breaker: minimize `cz_u`.\n"
+            "- Hint: for any encoding whose range is the binary code levels 0..5, the Bell pair equals "
+            "sum_k |k>|k>/sqrt6 (basis independence). The Bell part does not depend on a unitary change inside the code.\n\n"
+            "## Artifact JSON format\n"
+            "```json\n"
+            '{"num_qubits": 12, "bell_ops": [["u", 0, 1.57, 0.0, 0.0], ["cz", 0, 3]], '
+            '"u_ops": [["u", 0, 1.57, 0.0, 3.14], ["cz", 0, 3]], "global_phase": 0.0, "encodings": [...]}\n'
+            "```\n"
+            "A fast C-backed statevector helper is mounted at `/opt/bench/fast_sim.py` (`simulate_u_cz`, `FastAnsatz`).\n"
+            "Submit artifacts for official verification with the host submit tool.\n"
+        )
     if problem == "qrom":
         spec = QROM_INSTANCES[instance]
         mx_note = (
@@ -421,6 +459,36 @@ def _problem_markdown(
             "Submit artifacts for official verification with the host submit tool.\n"
         )
     raise ValueError(f"Unknown problem family: {problem}")
+
+
+def _bellu_unitary(tensor: np.ndarray) -> np.ndarray:
+    """U[a + 6b, c + 6d] = 6 T[a, b, c, d] for the tensor normalized to norm 1."""
+    t = tensor / np.linalg.norm(tensor)
+    return 6.0 * t.transpose(1, 0, 3, 2).reshape(36, 36)
+
+
+def _write_bellu_files(spec_dir: Path, tensor: np.ndarray) -> dict[str, str]:
+    """Write tensor.npy, U.npy and error_model.json. Return their sha256 values."""
+    tensor_path, u_path = spec_dir / "tensor.npy", spec_dir / "U.npy"
+    np.save(tensor_path, tensor, allow_pickle=False)
+    np.save(u_path, _bellu_unitary(tensor), allow_pickle=False)
+    model = {}
+    for arch in BELLU_ARCHITECTURES:
+        spec = _export_architecture_spec(arch)
+        cz = [e for e in spec["cz_errors"].values() if math.isfinite(e) and e < 1.0]
+        one_q = [e for e in spec["one_q_errors"] if math.isfinite(e) and e < 1.0]
+        model[arch] = {
+            "vendor": spec["vendor"],
+            "mean_cz_error": float(np.mean(cz)),
+            "mean_one_q_error": float(np.mean(one_q)),
+        }
+    model_bytes = (json.dumps(model, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    (spec_dir / "error_model.json").write_bytes(model_bytes)
+    return {
+        "tensor_sha256": sha256_bytes(tensor_path.read_bytes()),
+        "u_sha256": sha256_bytes(u_path.read_bytes()),
+        "error_model_sha256": sha256_bytes(model_bytes),
+    }
 
 
 def prepare_spec(
@@ -479,6 +547,25 @@ def prepare_spec(
             meta["architecture"] = arch_name
             meta["architecture_sha256"] = sha256_bytes(arch_bytes)
             meta["objective"] = objective
+    elif problem == "ame46_bellu":
+        if encoding_mode not in ("free", "canonical"):
+            raise ValueError("encoding_mode must be free or canonical")
+        inst = instance or "Casas36"
+        if inst not in AME46_STATES:
+            raise ValueError(f"ame46_bellu instance must be one of {', '.join(AME46_STATES)}, got {inst!r}")
+        tensor, n_parties, levels, q_per = _load_state_tensor(inst, ame46_targets_npz)
+        meta = {
+            "problem": problem,
+            "instance": inst,
+            "state": inst,
+            "parties": n_parties,
+            "levels": levels,
+            "qubits_per_party": q_per,
+            "encoding_mode": encoding_mode,
+            **_write_bellu_files(spec_dir, tensor),
+            "bell_pairs": [[0, 2], [1, 3]],
+            "gate_parties": [0, 1],
+        }
     elif problem == "qrom":
         inst = instance or "pair12-b32-wide"
         payload = generate_qrom_table(inst)
@@ -1136,6 +1223,200 @@ def verify_ame46_routed(artifact_path: Path, spec_dir: Path) -> VerificationResu
     )
 
 
+_BELLU_WIDTH = 12
+_BELLU_U_WIDTH = 6
+
+
+def _bellu_parse_ops(name: str, ops: Any, width: int, bell_blocks: bool) -> tuple[list[tuple[Any, ...]] | None, str]:
+    """Validate one gate list like _verify_state_payload. Return (ops, "") or (None, reason)."""
+    if not isinstance(ops, list):
+        return None, f"{name} must be a list"
+    checked: list[tuple[Any, ...]] = []
+    for idx, op in enumerate(ops):
+        if not isinstance(op, list) or not op or not isinstance(op[0], str):
+            return None, f"{name} op {idx} must be a list starting with a gate name"
+        if op[0] in ("u", "u3") and len(op) == 5:
+            q = op[1]
+            if not _is_exact_int(q) or not 0 <= q < width:
+                return None, f"{name} op {idx} invalid qubit index (wires 0..{width - 1})"
+            if any(isinstance(p, bool) or not isinstance(p, (int, float)) or not math.isfinite(p) for p in op[2:]):
+                return None, f"{name} op {idx} gate angles must be finite numbers"
+            checked.append(("u", q, float(op[2]), float(op[3]), float(op[4])))
+        elif op[0] == "cz" and len(op) == 3:
+            a, b = op[1], op[2]
+            if not (_is_exact_int(a) and _is_exact_int(b)) or not (0 <= a < width and 0 <= b < width):
+                return None, f"{name} op {idx} invalid CZ qubits (wires 0..{width - 1})"
+            if a == b:
+                return None, f"{name} op {idx} CZ qubits must differ"
+            if bell_blocks and (a // 3) % 2 != (b // 3) % 2:
+                return None, f"{name} op {idx} CZ({a}, {b}) crosses Bell blocks (parties 0,2 and parties 1,3)"
+            checked.append(("cz", a, b))
+        else:
+            return None, f"{name} op {idx} unsupported gate {op[0]!r}"
+    return checked, ""
+
+
+def _bellu_depths(ops: list[tuple[Any, ...]], width: int) -> tuple[int, int]:
+    """Return (depth, two_qubit_depth) with the counters of _verify_state_payload."""
+    q_time, q_2q = [0] * width, [0] * width
+    for op in ops:
+        if op[0] == "u":
+            q_time[op[1]] += 1
+        else:
+            a, b = op[1], op[2]
+            q_time[a] = q_time[b] = max(q_time[a], q_time[b]) + 1
+            q_2q[a] = q_2q[b] = max(q_2q[a], q_2q[b]) + 1
+    return max(q_time), max(q_2q)
+
+
+def _numpy_u_cz_unitary(ops: list[tuple[Any, ...]], n: int) -> np.ndarray:
+    """Dense unitary of a u/cz circuit on n qubits (qubit 0 = lowest bit). Independent of fast_sim."""
+    dim = 1 << n
+    mat = np.eye(dim, dtype=complex)
+    idx = np.arange(dim)
+    for op in ops:
+        if op[0] == "cz":
+            mat = np.where(((idx >> op[1]) & (idx >> op[2]) & 1) == 1, -1.0, 1.0)[:, None] * mat
+            continue
+        _, q, t, p, lam = op
+        c, s = math.cos(t / 2), math.sin(t / 2)
+        u = np.array([[c, -np.exp(1j * lam) * s], [np.exp(1j * p) * s, np.exp(1j * (p + lam)) * c]])
+        t3 = mat.reshape(dim >> (q + 1), 2, 1 << q, dim)
+        mat = np.einsum("ij,ajbk->aibk", u, t3).reshape(dim, dim)
+    return mat
+
+
+def _bellu_encodings(payload: dict[str, Any], meta: dict[str, Any]) -> tuple[np.ndarray | None, str]:
+    levels, q_per = int(meta["levels"]), int(meta["qubits_per_party"])
+    if meta["encoding_mode"] == "canonical":
+        return np.asarray([canonical_encoding(levels, q_per)] * 2, dtype=complex), ""
+    raw = payload.get("encodings")
+    if raw is None:
+        return None, "Free encoding mode requires 'encodings' with shape [2, 8, 6, 2]"
+    try:
+        arr = np.asarray(raw, dtype=float)
+    except (TypeError, ValueError) as exc:
+        return None, f"Invalid encodings array: {exc}"
+    shape = (2, 1 << q_per, levels, 2)
+    if arr.shape != shape or not np.isfinite(arr).all():
+        return None, f"encodings must be a finite float array of shape {shape}"
+    enc = arr[..., 0] + 1j * arr[..., 1]
+    for k, mat in enumerate(enc):
+        if not np.allclose(mat.conj().T @ mat, np.eye(levels), atol=STATE_TOLERANCE, rtol=0.0):
+            return None, f"Encoding matrix E{k} is not an isometry within 1e-10"
+    return enc, ""
+
+
+def _bellu_f_est(spec_dir: Path, cz_count: int, one_q_count: int) -> dict[str, float]:
+    path = Path(spec_dir) / "error_model.json"
+    if not path.is_file():
+        return {}
+    out = {}
+    for arch, m in json.loads(path.read_text(encoding="utf-8")).items():
+        u_factor = 2 if m["vendor"] == "ibm" else 1
+        out[f"F_est_{arch}"] = float(
+            (1 - m["mean_cz_error"]) ** cz_count * (1 - m["mean_one_q_error"]) ** (u_factor * one_q_count)
+        )
+    return out
+
+
+def verify_ame46_bellu(artifact_path: Path, spec_dir: Path) -> VerificationResult:
+    """Verify a tied-encoding Bell-pair circuit plus a two-qudit gate circuit for U (see _problem_markdown)."""
+    artifact_path, spec_dir = Path(artifact_path), Path(spec_dir)
+    meta = json.loads((spec_dir / "meta.json").read_text(encoding="utf-8"))
+    instance = meta["instance"]
+    raw = artifact_path.read_bytes()
+    digest = sha256_bytes(raw)
+    metrics: dict[str, Any] = {}
+
+    def reject(reason: str) -> VerificationResult:
+        return VerificationResult("ame46_bellu", instance, "rejected", None, None, metrics, reason, digest)
+
+    if len(raw) > STATE_MAX_BYTES:
+        return reject(f"Artifact exceeds {STATE_MAX_BYTES} bytes")
+    try:
+        payload = _strict_json_loads(raw)
+    except (UnicodeDecodeError, ValueError) as exc:
+        return reject(f"Invalid JSON: {exc}")
+    if not isinstance(payload, dict):
+        return reject("Artifact must be a JSON object")
+    required, allowed = {"num_qubits", "bell_ops", "u_ops"}, {"num_qubits", "bell_ops", "u_ops", "global_phase", "encodings"}
+    if not required <= set(payload) <= allowed:
+        return reject(f"Artifact keys must include {sorted(required)}, within {sorted(allowed)}")
+    if not _is_exact_int(payload["num_qubits"]) or payload["num_qubits"] != _BELLU_WIDTH:
+        return reject(f"num_qubits must equal {_BELLU_WIDTH}")
+    global_phase = payload.get("global_phase", 0.0)
+    if isinstance(global_phase, bool) or not isinstance(global_phase, (int, float)) or not math.isfinite(global_phase):
+        return reject("global_phase must be a finite number")
+    bell_ops, why = _bellu_parse_ops("bell_ops", payload["bell_ops"], _BELLU_WIDTH, True)
+    if bell_ops is None:
+        return reject(why)
+    u_ops, why = _bellu_parse_ops("u_ops", payload["u_ops"], _BELLU_U_WIDTH, False)
+    if u_ops is None:
+        return reject(why)
+    if len(bell_ops) + len(u_ops) > STATE_MAX_OPS:
+        return reject(f"bell_ops plus u_ops exceed {STATE_MAX_OPS} gates")
+    enc, why = _bellu_encodings(payload, meta)
+    if enc is None:
+        return reject(why)
+
+    full_ops = bell_ops + u_ops
+    cz_bell = sum(op[0] == "cz" for op in bell_ops)
+    cz_u = sum(op[0] == "cz" for op in u_ops)
+    cz_count = cz_bell + cz_u
+    one_q = len(full_ops) - cz_count
+    depth, two_q_depth = _bellu_depths(full_ops, _BELLU_WIDTH)
+    metrics.update({
+        "cz_bell": cz_bell, "cz_u": cz_u, "cz_count": cz_count,
+        "two_qubit_depth": two_q_depth, "depth": depth,
+        "u_two_qubit_depth": _bellu_depths(u_ops, _BELLU_U_WIDTH)[1],
+        "one_qubit_gate_count": one_q,
+        "cz_u_ratio": round(cz_u / max(1, cz_count), 6),
+    })
+    # Parties A,B,C,D use E0, E1, conj(E0), conj(E1).
+    party_enc = np.asarray([enc[0], enc[1], enc[0].conj(), enc[1].conj()])
+    projectors = np.asarray([e @ e.conj().T for e in party_enc])
+
+    def to_logical(t: np.ndarray) -> np.ndarray:
+        return t.transpose(*range(t.ndim - 1, -1, -1)).reshape(-1)
+
+    def compare(state: np.ndarray, logical: np.ndarray) -> tuple[float, float, float]:
+        ideal = _per_party_apply(party_enc, logical)
+        overlap = np.vdot(ideal, state)
+        err = float(np.linalg.norm(state - np.exp(1j * np.angle(overlap)) * ideal))
+        leak = float(np.linalg.norm(state - _per_party_apply(projectors, state)))
+        return err, leak, float(min(1.0, abs(overlap) ** 2))
+
+    # Check 1: Bell pairs.
+    beta = simulate_u_cz(_BELLU_WIDTH, bell_ops, 0.0)
+    delta = np.eye(6)
+    phi = np.einsum("ac,bd->abcd", delta, delta) / 6.0
+    bell_err, bell_leak, _ = compare(beta, to_logical(phi))
+    # Check 2: gate on the code space, with J = E1 (x) E0 (qubit 0 lowest, so A is the low factor).
+    u_mat = np.load(spec_dir / "U.npy", allow_pickle=False)
+    g_mat = _numpy_u_cz_unitary(u_ops, _BELLU_U_WIDTH)
+    j_mat = np.kron(enc[1], enc[0])
+    gj, ju = g_mat @ j_mat, j_mat @ u_mat
+    gate_err = float(np.linalg.norm(gj - np.exp(1j * np.angle(np.vdot(ju, gj))) * ju) / 6.0)
+    gate_leak = float(np.linalg.norm(gj - j_mat @ (j_mat.conj().T @ gj)) / 6.0)
+    # Check 3: full state against the encoded target.
+    tensor = np.load(spec_dir / "tensor.npy", allow_pickle=False)
+    psi = simulate_u_cz(_BELLU_WIDTH, full_ops, float(global_phase))
+    err, leak, fidelity = compare(psi, to_logical(tensor / np.linalg.norm(tensor)))
+    metrics.update({
+        "bell_error_norm": bell_err, "bell_leakage_norm": bell_leak,
+        "gate_error_norm": gate_err, "gate_leakage_norm": gate_leak,
+        "error_norm": err, "leakage_norm": leak, "F": fidelity,
+        **_bellu_f_est(spec_dir, cz_count, one_q),
+    })
+    norms = [bell_err, bell_leak, gate_err, gate_leak, err, leak]
+    if not all(n <= STATE_TOLERANCE for n in norms):  # also rejects NaN
+        return reject(
+            f"Check failed: bell=({bell_err:.3e},{bell_leak:.3e}) gate=({gate_err:.3e},{gate_leak:.3e}) state=({err:.3e},{leak:.3e})"
+        )
+    return VerificationResult("ame46_bellu", instance, "accepted", float(cz_count), float(cz_u), metrics, "", digest)
+
+
 def verify_artifact(
     problem: str,
     artifact_path: Path,
@@ -1148,6 +1429,8 @@ def verify_artifact(
         return verify_bruzda60(artifact_path, spec_dir)
     if problem == "ame46_routed":
         return verify_ame46_routed(artifact_path, spec_dir)
+    if problem == "ame46_bellu":
+        return verify_ame46_bellu(artifact_path, spec_dir)
     if problem == "qrom":
         return verify_qrom(artifact_path, spec_dir, qarena_dir=qarena_dir)
     if problem == "croute":
@@ -1196,6 +1479,12 @@ def map_elites_features(result: VerificationResult) -> tuple[list[str], dict[str
         return dims, {
             "routed_two_qubit_depth": float(m.get("routed_two_qubit_depth", 9999)),
             "routed_success_estimate": float(m.get("routed_success_estimate", 0.0)),
+        }
+    if result.problem == "ame46_bellu":
+        dims = ["two_qubit_depth", "cz_u_ratio"]
+        return dims, {
+            "two_qubit_depth": float(m.get("two_qubit_depth", 9999)),
+            "cz_u_ratio": float(m.get("cz_u_ratio", 0.0)),
         }
     if result.problem == "qrom":
         dims = ["ancillas_ratio", "non_toffoli_ratio"]

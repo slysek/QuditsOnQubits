@@ -376,14 +376,15 @@ class MapElitesArchive:
 
 def _parse_families(raw: str, count: int) -> list[dict[str, str]]:
     """Parse orchestrator JSON families with a clean fallback when formatting drifts."""
+    strategies = [
+        "Focus on exact mathematical structure, symmetries, and algebraic decompositions.",
+        "Build a fast constructive compiler or heuristic algorithm with clean subroutines.",
+        "Combine local search, simulated annealing, or numerical optimization over structured moves.",
+        "Hybridize exact decomposition for high-impact blocks with greedy or beam repair.",
+    ]
+    # Cycle the strategies so that every island gets a family, also for more than 4 islands.
     fallback = [
-        {"name": f"family_{i}", "strategy": s}
-        for i, s in enumerate([
-            "Focus on exact mathematical structure, symmetries, and algebraic decompositions.",
-            "Build a fast constructive compiler or heuristic algorithm with clean subroutines.",
-            "Combine local search, simulated annealing, or numerical optimization over structured moves.",
-            "Hybridize exact decomposition for high-impact blocks with greedy or beam repair.",
-        ])
+        {"name": f"family_{i}", "strategy": strategies[i % len(strategies)]} for i in range(max(count, 1))
     ]
     match = _JSON_BLOCK.search(raw or "")
     text = match.group(1) if match else (raw or "")
