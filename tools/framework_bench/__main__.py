@@ -33,7 +33,7 @@ from .ame46_pipeline import (
 from .analysis import build_report
 from .arm_deepmind import run_deepmind_conf
 from .arm_claude_team import run_claude_team
-from .arm_ga import ga_explore_prob_for_instance, run_ga_map_elites
+from .arm_ga import DEFAULT_ISLANDS, ga_explore_prob_for_instance, run_ga_map_elites
 from .arm_solo import run_solo
 from .arm_swarm import run_swarm
 from .llm import (
@@ -242,6 +242,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                         problem=problem, spec_dir=spec_dir, run_dir=run_dir, ledger=ledger,
                         worker=worker, orchestrator=orch, rounds=args.ga_rounds,
                         iterations_per_round=args.ga_iters, session_seconds=args.session_seconds,
+                        num_islands=args.ga_islands,
                         seed=seed, parallel_islands=args.parallel, explore_prob=explore_prob,
                         seed_dir=seed_dir, qarena_dir=args.qarena_dir,
                     )
@@ -407,6 +408,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--solo-orchestrator", action="store_true")
     run.add_argument("--ga-rounds", type=int, default=4)
     run.add_argument("--ga-iters", type=int, default=3)
+    run.add_argument("--ga-islands", type=int, default=DEFAULT_ISLANDS, help="Number of GA islands (one worker session per island and iteration).")
     run.add_argument(
         "--ga-explore-prob",
         type=float,
