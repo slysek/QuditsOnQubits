@@ -29,6 +29,8 @@ TAIL_PAIRS = {2: ((0, 1),) * DECODER_CZ_PER_QUTRIT, 3: (((0, 1), (1, 2), (0, 2))
 MAX_SKELETON_CZ = 128
 MAX_RESTARTS = 64
 STRICT_TOLERANCE = 1e-10
+# The solver stops at once below this residual norm. Later steps only polish rounding noise.
+STOP_RESIDUAL = 1e-12
 CHUNK_NFEV = 50
 # A restart that improves its error by less than 0.5 % in one chunk is in a local minimum.
 STALL_RATIO = 0.995
@@ -53,7 +55,12 @@ class SkeletonFit:
 
 
 class _Ansatz:
-    """Exact statevector of the U-sandwich ansatz with its forward-mode Jacobian."""
+    """Exact statevector of the U-sandwich ansatz with its forward-mode Jacobian.
+
+    The angle lam of a U is redundant: its phase gate commutes with CZ and adds to phi of the
+    previous U on the wire (in the first layer it acts on |0>). So the Jacobian has columns
+    for theta and phi only, and `keep` indexes them in the 3-angle layout.
+    """
 
     def __init__(self, width, pairs):
         self.width, self.dim = width, 1 << width
@@ -61,10 +68,26 @@ class _Ansatz:
         self.ops = [("u", q) for q in range(width)]
         for a, b in pairs:
             self.ops += [("cz", ((indices >> a) & (indices >> b) & 1) == 1), ("u", a), ("u", b)]
-        self.parameters = 3 * sum(kind == "u" for kind, _ in self.ops)
+        wires = [arg for kind, arg in self.ops if kind == "u"]
+        last, self.previous = {}, []
+        for slot, wire in enumerate(wires):
+            self.previous.append(last.get(wire))
+            last[wire] = slot
+        self.parameters = 3 * len(wires)
+        self.keep = np.flatnonzero(np.arange(self.parameters) % 3 < 2)
+        self.free = len(self.keep)
+
+    def push_lam(self, x):
+        """Return x with every lam moved into phi of the previous U on its wire (state unchanged)."""
+        angles = np.array(x, dtype=float).reshape(-1, 3)
+        for slot in range(len(angles) - 1, -1, -1):
+            if self.previous[slot] is not None:
+                angles[self.previous[slot], 1] += angles[slot, 2]
+            angles[slot, 2] = 0
+        return angles.ravel()
 
     def run(self, x, jacobian=False):
-        columns = 1 + self.parameters if jacobian else 1
+        columns = 1 + self.free if jacobian else 1
         state = np.zeros((self.dim, columns), dtype=complex)
         state[0, 0] = 1
         slot = 0
@@ -78,13 +101,13 @@ class _Ansatz:
             a, b, c, d = cosine, -el * sine, ep * sine, ep * el * cosine
             view = state.reshape(1 << (self.width - 1 - arg), 2, 1 << arg, columns)
             # Columns of later angles are still zero, so the gate skips them.
-            used = 1 + 3 * slot if jacobian else 1
+            used = 1 + 2 * slot if jacobian else 1
             zero, one = view[:, 0, :, :used].copy(), view[:, 1, :, :used].copy()
             view[:, 0, :, :used] = a * zero + b * one
             view[:, 1, :, :used] = c * zero + d * one
             if jacobian:
                 derivatives = ((-sine / 2, -el * cosine / 2, ep * cosine / 2, -ep * el * sine / 2),
-                               (0, 0, 1j * c, 1j * d), (0, 1j * b, 0, 1j * d))
+                               (0, 0, 1j * c, 1j * d))
                 for offset, (da, db, dc, dd) in enumerate(derivatives):
                     view[:, 0, :, used + offset] = da * zero[..., 0] + db * one[..., 0]
                     view[:, 1, :, used + offset] = dc * zero[..., 0] + dd * one[..., 0]
@@ -96,41 +119,55 @@ class _Deadline(Exception):
     """The time budget ended during a least-squares call."""
 
 
-def _fit(ansatz, target, x0, max_nfev, deadline=np.inf):
-    # The best point so far: a fit that stops at the deadline returns it.
-    best = {"cost": np.inf, "x": np.asarray(x0, dtype=float), "calls": 0}
+class _Converged(Exception):
+    """The residual is below STOP_RESIDUAL."""
 
-    def residual(x):
+
+def _fit(ansatz, target, x0, max_nfev, deadline=np.inf):
+    # The solver sees only the free angles y (theta and phi); lam is zero after push_lam.
+    # The best point so far: a fit that stops at the deadline or at convergence returns it.
+    y0 = ansatz.push_lam(x0)[ansatz.keep]
+    best = {"cost": np.inf, "x": y0, "calls": 0}
+
+    def full(y):
+        x = np.zeros(ansatz.parameters)
+        x[ansatz.keep] = y
+        return x
+
+    def residual(y):
         if perf_counter() > deadline:
             raise _Deadline
-        state = ansatz.run(x)[:, 0]
+        state = ansatz.run(full(y))[:, 0]
         # Remove the target component so that the global phase is free.
         r = state - target * np.vdot(target, state)
         values = np.r_[r.real, r.imag]
         cost = float(values @ values)
         best["calls"] += 1
         if cost < best["cost"]:
-            best.update(cost=cost, x=np.array(x, dtype=float))
+            best.update(cost=cost, x=np.array(y, dtype=float))
+        if cost <= STOP_RESIDUAL ** 2:
+            raise _Converged
         return values
 
-    def jacobian(x):
+    def jacobian(y):
         if perf_counter() > deadline:
             raise _Deadline
-        columns = ansatz.run(x, jacobian=True)[:, 1:]
+        columns = ansatz.run(full(y), jacobian=True)[:, 1:]
         columns = columns - np.outer(target, target.conj() @ columns)
         return np.vstack((columns.real, columns.imag))
 
-    method = "lm" if 2 * ansatz.dim >= ansatz.parameters else "trf"
+    method = "lm" if 2 * ansatz.dim >= ansatz.free else "trf"
     try:
-        solution = least_squares(residual, x0, jac=jacobian, method=method, max_nfev=max_nfev,
+        solution = least_squares(residual, y0, jac=jacobian, method=method, max_nfev=max_nfev,
                                  ftol=1e-15, xtol=1e-15, gtol=1e-15)
-        x, nfev = solution.x, int(solution.nfev)
+        y, nfev = solution.x, int(solution.nfev)
     except np.linalg.LinAlgError:
         # LAPACK can fail on an ill-conditioned Jacobian. This counts as one failed restart.
         return x0, np.inf, 0.0, max_nfev
-    except _Deadline:
+    except (_Deadline, _Converged):
         # One Jacobian of a 12-qubit skeleton can take seconds, so the time check is per call, not per chunk.
-        x, nfev = best["x"], best["calls"]
+        y, nfev = best["x"], best["calls"]
+    x = full(y)
     # 4*pi is a period of all three U angles. Flat directions let the solver drift to angles
     # near 1e7, where Qiskit matrices are no longer unitary to 1e-10. The error below uses
     # the wrapped angles, so any precision loss shows in the result.

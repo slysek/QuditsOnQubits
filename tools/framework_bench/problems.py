@@ -333,7 +333,10 @@ def _problem_markdown(
             "```json\n"
             f'{{"num_qubits": {width}, "global_phase": 0.0, "ops": [["u", 0, 1.57, 0.0, 3.14], ["cz", 0, 1]], "encodings": [...]}}\n'
             "```\n"
-            "A fast C-backed statevector helper is mounted at `/opt/bench/fast_sim.py` (`simulate_u_cz`, `FastAnsatz`).\n"
+            "A fast C-backed statevector helper is mounted at `/opt/bench/fast_sim.py` (`simulate_u_cz`, `FastAnsatz`, `fit_circuit`).\n"
+            "`fit_circuit` is a ready Levenberg-Marquardt fit of all U angles (and the encodings) to the target, to about 1e-12: "
+            "`r = fit_circuit(ops, np.load(\"/spec/tensor.npy\"))`, then write `r[\"ops\"]`, `r[\"encodings\"]` and `r[\"global_phase\"]` into the artifact "
+            "(options: `encodings=`, `seconds=`, `max_iterations=`; pass `free_encodings=False` in canonical mode).\n"
             "Submit artifacts for official verification with the host submit tool.\n"
         )
     if problem == "ame46_routed":
@@ -378,7 +381,10 @@ def _problem_markdown(
             f'{{"num_qubits": {width}, "global_phase": 0.0, "physical_qubits": [0, 1, ...], '
             '"ops": [["u", 0, 1.57, 0.0, 3.14], ["cz", 0, 1]], "encodings": [...]}\n'
             "```\n"
-            "A fast C-backed statevector helper is mounted at `/opt/bench/fast_sim.py` (`simulate_u_cz`, `FastAnsatz`).\n"
+            "A fast C-backed statevector helper is mounted at `/opt/bench/fast_sim.py` (`simulate_u_cz`, `FastAnsatz`, `fit_circuit`).\n"
+            "`fit_circuit` is a ready Levenberg-Marquardt fit of all U angles (and the encodings) to the target, to about 1e-12: "
+            "`r = fit_circuit(ops, np.load(\"/spec/tensor.npy\"))`, then write `r[\"ops\"]`, `r[\"encodings\"]` and `r[\"global_phase\"]` into the artifact "
+            "(options: `encodings=`, `seconds=`, `max_iterations=`; pass `free_encodings=False` in canonical mode).\n"
             "Submit artifacts for official verification with the host submit tool.\n"
         )
     if problem == "ame46_bellu":
