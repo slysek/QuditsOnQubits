@@ -204,6 +204,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                     "team_size": args.team_size,
                     "max_tokens": args.max_tokens,
                     "max_wall_seconds": args.max_wall_seconds,
+                    "ga_patience": args.ga_patience,
                     "seed_from": str(args.seed_from.resolve()) if args.seed_from is not None else None,
                     "seed_baseline": seed_meta["primary_cost"] if seed_meta is not None else None,
                 }
@@ -248,7 +249,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                         iterations_per_round=args.ga_iters, session_seconds=args.session_seconds,
                         num_islands=args.ga_islands,
                         seed=seed, parallel_islands=args.parallel, explore_prob=explore_prob,
-                        seed_dir=seed_dir, qarena_dir=args.qarena_dir,
+                        seed_dir=seed_dir, qarena_dir=args.qarena_dir, patience=args.ga_patience,
                     )
                 elif arm == "deepmind_conf":
                     run_deepmind_conf(
@@ -328,6 +329,7 @@ def cmd_ame46_pipeline(args: argparse.Namespace) -> int:
         ga_pool_size=args.ga_pool_size,
         ga_reseed_after=args.ga_reseed_after,
         ga_min_rel_gain=args.ga_min_rel_gain,
+        ga_patience=args.ga_patience,
         session_seconds=args.session_seconds,
         eval_timeout_seconds=args.eval_timeout_seconds,
         state_parallel=args.state_parallel,
@@ -413,6 +415,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--ga-rounds", type=int, default=4)
     run.add_argument("--ga-iters", type=int, default=3)
     run.add_argument("--ga-islands", type=int, default=DEFAULT_ISLANDS, help="Number of GA islands (one worker session per island and iteration).")
+    run.add_argument("--ga-patience", type=int, default=5, help="End a GA trial after this many rounds without a cost improvement (0 disables).")
     run.add_argument(
         "--ga-explore-prob",
         type=float,
@@ -508,6 +511,7 @@ def build_parser() -> argparse.ArgumentParser:
     pipe.add_argument("--ga-pool-size", type=int, default=16, help="Maximum number of seed-pool circuits to keep per state and architecture.")
     pipe.add_argument("--ga-reseed-after", type=int, default=0, help="Reseed a plateaued GA island from the pool after this many stagnant rounds (0 disables).")
     pipe.add_argument("--ga-min-rel-gain", type=float, default=0.0, help="Minimum relative primary-cost gain that counts as GA island progress (0 keeps score-based logic).")
+    pipe.add_argument("--ga-patience", type=int, default=5, help="End a GA trial after this many rounds without a cost improvement (0 disables).")
     pipe.add_argument("--session-seconds", type=float, default=1200.0)
     pipe.add_argument("--eval-timeout-seconds", type=float, default=240.0)
     pipe.add_argument("--state-parallel", type=int, default=3, help="Concurrent Phase 1 state coordinators.")

@@ -348,6 +348,7 @@ def run_ame46_pipeline(
     ga_pool_size: int = 16,
     ga_reseed_after: int = 0,
     ga_min_rel_gain: float = 0.0,
+    ga_patience: int = 5,
     session_seconds: float = 1200.0,
     eval_timeout_seconds: float = 240.0,
     state_parallel: int = 3,
@@ -381,6 +382,8 @@ def run_ame46_pipeline(
         raise ValueError("GA reseed-after rounds must not be negative.")
     if not 0 <= ga_min_rel_gain < 1:
         raise ValueError("GA minimum relative gain must be in [0, 1).")
+    if ga_patience < 0:
+        raise ValueError("GA patience must not be negative.")
     out_root = Path(output_dir).resolve()
     out_root.mkdir(parents=True, exist_ok=True)
     specs_root = Path(specs_dir).resolve()
@@ -464,6 +467,7 @@ def run_ame46_pipeline(
             "ga_seed_pool_size": len(seed_pool or []),
             "ga_reseed_after": ga_reseed_after,
             "ga_min_rel_gain": ga_min_rel_gain,
+            "ga_patience": ga_patience,
             "phase1_arm": phase1_arm,
             "team_lead_model": team_lead_model,
             "team_lead_effort": team_lead_effort,
@@ -543,6 +547,7 @@ def run_ame46_pipeline(
                 seed_pool=seed_pool,
                 reseed_after=ga_reseed_after,
                 min_rel_gain=ga_min_rel_gain,
+                patience=ga_patience,
             )
         elif arm == "deepmind_conf":
             run_deepmind_conf(
