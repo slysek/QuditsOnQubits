@@ -33,7 +33,7 @@ from .llm import (
     OrchestratorEndpoint,
     OrchestratorFailoverState,
     WorkerResult,
-    discover_codex_auth_files,
+    make_codex_quota_guard,
     parse_orchestrator_endpoint,
 )
 from .problems import AME46_STATES, ROUTED_OBJECTIVES, prepare_spec, spec_bucket
@@ -401,20 +401,7 @@ def run_ame46_pipeline(
                 parsed_fallbacks.append(parse_orchestrator_endpoint(spec))
     failover_state = OrchestratorFailoverState()
 
-    active_guard = quota_guard
-    if active_guard is None and worker_backend != "mock" and min_codex_weekly_remaining > 0.0:
-        auth_files = discover_codex_auth_files(codex_auth_file)
-        active_guard = CodexQuotaGuard(
-            min_weekly_remaining_percent=min_codex_weekly_remaining,
-            auth_files=auth_files,
-        )
-        st_info = active_guard.current_status(force=True)
-        if st_info:
-            print(
-                f"[quota] Codex weekly remaining={st_info['weekly_remaining_percent']:.1f}% "
-                f"(reserve={min_codex_weekly_remaining:.1f}%, source={st_info.get('auth_file')})",
-                flush=True,
-            )
+    active_guard = quota_guard or make_codex_quota_guard(worker_backend, min_codex_weekly_remaining, codex_auth_file)
 
     report_lock = threading.Lock()
 
@@ -446,7 +433,7 @@ def run_ame46_pipeline(
                     prev_sum = json.loads(sum_path.read_text(encoding="utf-8"))
                 except ValueError:
                     prev_sum = {}
-                if not (prev_sum.get("stopped_by_quota") or (arm == "claude_team" and prev_sum.get("rate_limited"))):
+                if not (prev_sum.get("stopped_by_quota") or prev_sum.get("rate_limited")):
                     print(f"[resume] Skipping completed trial: {run_dir.name}", flush=True)
                     return
                 print(f"[resume] Continuing quota-paused trial: {run_dir.name}", flush=True)

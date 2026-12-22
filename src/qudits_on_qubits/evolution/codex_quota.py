@@ -1,4 +1,4 @@
-"""Read the quota for one selected Codex account."""
+"""Read the quota for one selected Codex account and detect API limit errors."""
 
 import json
 from http.client import HTTPException
@@ -6,6 +6,38 @@ import math
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+
+QUOTA_ERROR_PATTERNS = (
+    "rate_limit",
+    "rate limit",
+    "too many requests",
+    "quota",
+    "usage_limit",
+    "usage limit",
+    "usagelimitexceeded",
+    "hit your limit",
+    "resets in",
+    "auth_unavailable",
+    "overloaded",
+    "capacity",
+    "resource_exhausted",
+)
+# Wait before the n-th new attempt of a session that an API limit stopped; the last value repeats.
+BACKOFF_SECONDS = (60, 120, 240, 480, 600)
+
+
+def is_quota_error(text, status_code=None):
+    """Return True if an HTTP status or an error text shows an API limit."""
+    if status_code in (429, 503, 529):
+        return True
+    low = (text or "").lower()
+    return any(token in low for token in QUOTA_ERROR_PATTERNS)
+
+
+def backoff_delay(attempt):
+    """Return the wait in seconds before new attempt number attempt (0 is the first new attempt)."""
+    return BACKOFF_SECONDS[min(attempt, len(BACKOFF_SECONDS) - 1)]
 
 
 class _NoRedirect(HTTPRedirectHandler):

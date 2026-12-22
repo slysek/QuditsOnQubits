@@ -26,6 +26,14 @@ prompt = sys.stdin.read()
 Path("args.json").write_text(json.dumps(sys.argv[1:]))
 Path("prompt.txt").write_text(prompt)
 mode = os.environ["QOQ_FAKE_MODE"]
+if mode.startswith("limit"):
+    seen = Path("seen").exists()
+    Path("seen").write_text("x")
+    if mode == "limit_always" or not seen:
+        print(json.dumps({"type": "error", "message": "Reconnecting... 2/5 (exceeded retry limit, last status: 429 Too Many Requests)"}))
+        print(json.dumps({"type": "turn.failed", "error": {"message": "unexpected status 503 Service Unavailable: auth_unavailable"}}))
+        sys.exit(1)
+    mode = "write"
 if mode == "sleep":
     time.sleep(60)
 if mode == "write":
@@ -173,6 +181,27 @@ def test_agent_session_without_a_candidate_fails(tmp_path, monkeypatch):
     client, _ = _client(tmp_path, monkeypatch, "nothing")
     with pytest.raises(RuntimeError, match="candidate.py"):
         _ask(client)
+
+
+def test_agent_session_runs_again_after_an_api_limit(tmp_path, monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(oe_agent, "sleep", sleeps.append)
+    client, campaign = _client(tmp_path, monkeypatch, "limit_once")
+    assert _ask(client).startswith("```python\n")
+    session, = (campaign / oe_agent.SESSIONS).iterdir()
+    assert sleeps == [60]
+    assert (session / "events.attempt1.jsonl").is_file() and (session / "candidate.py").is_file()
+
+
+def test_agent_session_gives_up_after_six_api_limit_retries(tmp_path, monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(oe_agent, "sleep", sleeps.append)
+    client, campaign = _client(tmp_path, monkeypatch, "limit_always")
+    with pytest.raises(RuntimeError, match="candidate.py"):
+        _ask(client)
+    assert sleeps == [60, 120, 240, 480, 600, 600]
+    session, = (campaign / oe_agent.SESSIONS).iterdir()
+    assert (session / "events.attempt6.jsonl").is_file()
 
 
 def test_agent_session_stops_at_its_time_limit(tmp_path, monkeypatch):

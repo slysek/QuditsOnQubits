@@ -42,6 +42,7 @@ from .llm import (
     OrchestratorClient,
     check_antigravity_proxy,
     discover_codex_auth_files,
+    make_codex_quota_guard,
     read_codex_weekly_status,
 )
 from .problems import AME46_STATES, ROUTED_OBJECTIVES, prepare_spec, spec_bucket, verify_artifact
@@ -134,6 +135,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     out_root = args.output.resolve()
     out_root.mkdir(parents=True, exist_ok=True)
     specs_root = args.specs_dir.resolve()
+    guard = make_codex_quota_guard(args.worker_backend, args.min_codex_weekly_remaining)
 
     for problem in args.problem:
         instance = args.instance or DEFAULT_INSTANCES[problem]
@@ -173,7 +175,8 @@ def cmd_run(args: argparse.Namespace) -> int:
                 run_dir = out_root / f"{problem}_{instance.replace('@', '__')}_{arm}_s{seed}"
                 if run_dir.exists():
                     if args.resume and (run_dir / "summary.json").is_file():
-                        if arm != "claude_team" or not json.loads((run_dir / "summary.json").read_text()).get("rate_limited"):
+                        previous = json.loads((run_dir / "summary.json").read_text())
+                        if not (previous.get("rate_limited") or previous.get("stopped_by_quota")):
                             print(f"[resume] Skipping completed trial: {run_dir.name}", flush=True)
                             continue
                     if args.resume:
@@ -211,6 +214,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                     max_tokens=args.max_tokens,
                     max_wall_seconds=args.max_wall_seconds,
                     resume=args.resume,
+                    quota_guard=guard,
                 )
                 worker = CodexWorker(
                     ledger=ledger,
@@ -421,6 +425,12 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--parallel", type=int, default=4, help="Max concurrent worker teams, islands, or swarm sub-agents.")
     run.add_argument("--seed-from", type=Path, help="Previous experiment or trial directory providing verified warm-start baselines.")
     run.add_argument("--resume", action="store_true", help="Skip trials with summary.json and continue incomplete trials in place.")
+    run.add_argument(
+        "--min-codex-weekly-remaining",
+        type=float,
+        default=0.0,
+        help="Stop launching new Codex workers once weekly remaining quota reaches this percent (default: 0 disables; the short-window wait stays on).",
+    )
     run.add_argument("--team-lead-model", default="claude-opus-5-5", help="Claude team lead model (claude_team arm).")
     run.add_argument("--team-lead-effort", default="xhigh")
     run.add_argument("--team-mate-model", default="claude-opus-5-5")

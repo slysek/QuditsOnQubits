@@ -164,6 +164,8 @@ def run_solo(
         "total_subagent_spawns": ledger.subagent_spawns,
         "submissions": len(daemon.records),
         "best": daemon.best,
+        # A quota-skipped slice writes no ledger row, so the slice list counts too.
+        "rate_limited": bool(ledger.rate_limited_actors or any(s["rate_limited"] for s in slices)),
     }
     (run_dir / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return summary

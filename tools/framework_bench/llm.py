@@ -23,6 +23,8 @@ from typing import Any, Callable
 import urllib.error
 import urllib.request
 
+from qudits_on_qubits.evolution.codex_quota import backoff_delay, is_quota_error
+
 from . import (
     DEFAULT_ORCHESTRATOR_EFFORT,
     DEFAULT_ORCHESTRATOR_MODEL,
@@ -33,6 +35,8 @@ from . import (
 from .sandbox import bwrap_command
 
 KILL_GRACE_SECONDS = 8.0
+# A retry after an API limit needs this much wall time left on top of its wait.
+RETRY_MARGIN_SECONDS = 60.0
 SETTINGS_PATH = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "qoq-evolution" / "settings.json"
 
 
@@ -109,6 +113,7 @@ class BudgetLedger:
         self.by_role: dict[str, int] = {}
         self.subagent_spawns = 0
         self.completed_actors: set[str] = set()
+        self.rate_limited_actors: set[str] = set()
         self._active_sessions: set[Path] = set()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if resume and self.path.is_file():
@@ -126,8 +131,7 @@ class BudgetLedger:
                 self.total_tokens += tok
                 self.by_role[role] = self.by_role.get(role, 0) + tok
                 self.subagent_spawns += int(row.get("subagent_spawns", 0))
-                if row.get("actor"):
-                    self.completed_actors.add(str(row["actor"]))
+                self._note_row(row)
                 max_wall = max(max_wall, float(row.get("wall_seconds", 0.0)))
             # Keep wall_seconds monotonic if an interrupted run wrote submissions after the last usage row.
             subs_path = self.path.parent / "submissions.jsonl"
@@ -142,6 +146,20 @@ class BudgetLedger:
                         continue
                     max_wall = max(max_wall, float(sub_row.get("wall_seconds", 0.0)))
             self.started = monotonic() - max_wall
+
+    def _note_row(self, row: dict[str, Any]) -> None:
+        """Update the actor sets from one row. A failed session is not completed, so a resume repeats it."""
+        actor = row.get("actor")
+        if not actor:
+            return
+        actor = str(actor)
+        code = row.get("exit_code")
+        if row.get("timed_out") or code in (None, 0):
+            self.completed_actors.add(actor)
+        if row.get("rate_limited"):
+            self.rate_limited_actors.add(actor)
+        else:
+            self.rate_limited_actors.discard(actor)
 
     def register_sessions_dir(self, sessions_dir: Path) -> None:
         """Track an active worker sessions directory for live token accounting."""
@@ -191,7 +209,7 @@ class BudgetLedger:
             self.total_tokens += total
             self.by_role[role] = self.by_role.get(role, 0) + total
             self.subagent_spawns += int(subagent_spawns)
-            self.completed_actors.add(actor)
+            self._note_row(entry)
             entry["cumulative_tokens"] = self.total_tokens
             with self.path.open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(entry, sort_keys=True) + "\n")
@@ -222,32 +240,11 @@ class BudgetLedger:
 # Codex weekly quota guard and orchestrator ping-pong failover
 # ---------------------------------------------------------------------------
 
-_QUOTA_ERR_PATTERNS = (
-    "rate_limit",
-    "rate limit",
-    "too many requests",
-    "quota",
-    "usage_limit",
-    "usagelimitexceeded",
-    "hit your limit",
-    "resets in",
-    "auth_unavailable",
-    "overloaded",
-    "capacity",
-    "resource_exhausted",
-)
 _HMS_RE = re.compile(r"(?:(\d+)\s*h)?\s*(?:(\d+)\s*m(?:in)?)?\s*(?:(\d+)\s*s(?:ec)?)?", re.IGNORECASE)
 _IN_TIME_RE = re.compile(
     r"(?:resets?\s+in|retry\s+after|try\s+again\s+in|wait\s+)\s*([0-9]+\s*[hms][0-9hms\s]*|[0-9]+(?:\.[0-9]+)?\s*(?:hours?|hrs?|minutes?|mins?|seconds?|secs?))",
     re.IGNORECASE,
 )
-
-
-def _is_quota_error(text: str, status_code: int | None = None) -> bool:
-    if status_code in (429, 503, 529):
-        return True
-    low = (text or "").lower()
-    return any(tok in low for tok in _QUOTA_ERR_PATTERNS)
 
 
 def _parse_retry_after_seconds(text: str, header_value: str | None = None) -> float | None:
@@ -429,16 +426,18 @@ class CodexQuotaGuard:
             return dict(self._last_status) if self._last_status is not None else None
 
     def check_can_launch(self, *, force: bool = False) -> bool:
-        """Return True if weekly quota stays strictly above reserve; wait if only a short window is full."""
-        if self.min_weekly_remaining_percent <= 0.0:
-            return True
-        if self.stop_triggered:
+        """Return True if weekly quota stays strictly above reserve; wait if only a short window is full.
+
+        A reserve of 0 or less skips only the weekly check.
+        """
+        reserve_on = self.min_weekly_remaining_percent > 0.0
+        if reserve_on and self.stop_triggered:
             return False
         status = self.current_status(force=force)
         if status is None:
             return True
         weekly_rem = float(status["weekly_remaining_percent"])
-        if weekly_rem <= self.min_weekly_remaining_percent:
+        if reserve_on and weekly_rem <= self.min_weekly_remaining_percent:
             with self._lock:
                 if not self.stop_triggered:
                     self.stop_triggered = True
@@ -461,6 +460,27 @@ class CodexQuotaGuard:
             self.sleep_fn(wait_sec)
             return self.check_can_launch(force=True)
         return True
+
+
+def make_codex_quota_guard(
+    worker_backend: str, min_weekly_remaining: float, auth_file: Path | None = None
+) -> CodexQuotaGuard | None:
+    """Return one guard for a whole command, or None for the mock backend. A reserve of 0 still waits on the short window."""
+    if worker_backend == "mock":
+        return None
+    guard = CodexQuotaGuard(
+        min_weekly_remaining_percent=min_weekly_remaining,
+        auth_files=discover_codex_auth_files(auth_file),
+    )
+    if min_weekly_remaining > 0.0:
+        info = guard.current_status(force=True)
+        if info:
+            print(
+                f"[quota] Codex weekly remaining={info['weekly_remaining_percent']:.1f}% "
+                f"(reserve={min_weekly_remaining:.1f}%, source={info.get('auth_file')})",
+                flush=True,
+            )
+    return guard
 
 
 @dataclass(frozen=True)
@@ -599,7 +619,7 @@ class OrchestratorClient:
             proc = subprocess.run(argv, input=combined, text=True, capture_output=True, timeout=600)
             if proc.returncode != 0:
                 err = (proc.stderr or proc.stdout)[:400]
-                if _is_quota_error(err):
+                if is_quota_error(err):
                     raise _QuotaLimitError(err, retry_after=_parse_retry_after_seconds(err))
                 raise RuntimeError(f"Orchestrator command failed ({proc.returncode}): {err}")
             text = proc.stdout.strip()
@@ -635,7 +655,7 @@ class OrchestratorClient:
             is_err = bool(data.get("is_error")) or proc.returncode != 0
             if is_err:
                 detail = str(data.get("result") or raw_err or raw_out)[:500]
-                if _is_quota_error(detail, int(api_status) if isinstance(api_status, int) else None):
+                if is_quota_error(detail, int(api_status) if isinstance(api_status, int) else None):
                     raise _QuotaLimitError(
                         f"Claude CLI limit ({ep.model}): {detail}",
                         retry_after=_parse_retry_after_seconds(detail),
@@ -685,7 +705,7 @@ class OrchestratorClient:
         except urllib.error.HTTPError as exc:
             err_body = exc.read(1000).decode("utf-8", errors="replace")
             retry_hdr = exc.headers.get("Retry-After") if exc.headers else None
-            if _is_quota_error(err_body, exc.code):
+            if is_quota_error(err_body, exc.code):
                 raise _QuotaLimitError(
                     f"CLIProxy HTTP {exc.code} ({ep.model}): {err_body[:300]}",
                     retry_after=_parse_retry_after_seconds(err_body, retry_hdr),
@@ -693,7 +713,7 @@ class OrchestratorClient:
             raise RuntimeError(f"CLIProxy orchestrator HTTP {exc.code} ({ep.model}): {err_body[:300]}") from exc
         except (urllib.error.URLError, TimeoutError, ValueError) as exc:
             err_str = str(exc)
-            if _is_quota_error(err_str):
+            if is_quota_error(err_str):
                 raise _QuotaLimitError(err_str, retry_after=_parse_retry_after_seconds(err_str)) from exc
             raise RuntimeError(f"CLIProxy orchestrator call failed ({ep.model}): {exc}") from exc
 
@@ -844,6 +864,9 @@ def parse_codex_jsonl(path: Path) -> dict[str, Any]:
         err_text = json.dumps(ev.get("error") or "")
         if "rate_limit" in err_text.lower() or "usagelimitexceeded" in err_text.lower():
             rate_limited = True
+        # A plain "error" event (for example "Reconnecting... 2/5") is transient, so only a failed turn counts.
+        if ev_type == "turn.failed" and is_quota_error(err_text):
+            rate_limited = True
     return {
         "input_tokens": in_tok,
         "cached_input_tokens": cached_tok,
@@ -957,7 +980,9 @@ class CodexWorker:
         proxy_wire_api: str = "responses",
         python_exe: Path | None = None,
         mock_runner: Callable[[Path, Path, str, str], WorkerResult] | None = None,
+        sleep_fn: Callable[[float], None] = sleep,
     ) -> None:
+        self.sleep_fn = sleep_fn
         self.ledger = ledger
         self.arm = arm
         self.backend = backend
@@ -1041,19 +1066,50 @@ class CodexWorker:
         timeout_seconds: float = 1200.0,
         extra_ro_binds: dict[Path, str] | None = None,
     ) -> WorkerResult:
-        """Run one isolated worker session and record telemetry in the budget ledger."""
+        """Run one isolated worker session; run it again after an API limit stopped it."""
         work_dir = Path(work_dir).resolve()
-        spec_dir = Path(spec_dir).resolve()
         log_dir = Path(log_dir).resolve()
         log_dir.mkdir(parents=True, exist_ok=True)
         (log_dir / "prompt.md").write_text(prompt, encoding="utf-8")
-
-        if self.ledger.quota_guard is not None and not self.ledger.quota_guard.check_can_launch():
+        guard = self.ledger.quota_guard
+        if guard is not None and not guard.check_can_launch():
             return WorkerResult(
                 actor=actor, exit_code=0, timed_out=False, rate_limited=True, wall_seconds=0.0,
                 last_message="Skipped: Codex weekly quota reserve reached.",
             )
+        attempt = 0
+        while True:
+            res = self._run_attempt(
+                actor=actor, prompt=prompt, work_dir=work_dir, spec_dir=spec_dir, helper_dir=helper_dir,
+                log_dir=log_dir, timeout_seconds=timeout_seconds, extra_ro_binds=extra_ro_binds,
+            )
+            if not res.rate_limited or res.timed_out:
+                return res
+            if guard is not None and not guard.check_can_launch(force=True):
+                return res
+            delay = backoff_delay(attempt)
+            if self.ledger.remaining_wall_seconds() < delay + RETRY_MARGIN_SECONDS:
+                return res
+            attempt += 1
+            print(f"[rate-limit] {actor} stopped by an API limit; attempt {attempt + 1} after {delay}s.", flush=True)
+            if res.events_path is not None and res.events_path.is_file():
+                res.events_path.rename(res.events_path.with_name(f"events.attempt{attempt}.jsonl"))
+            self.sleep_fn(delay)
 
+    def _run_attempt(
+        self,
+        *,
+        actor: str,
+        prompt: str,
+        work_dir: Path,
+        spec_dir: Path,
+        helper_dir: Path,
+        log_dir: Path,
+        timeout_seconds: float,
+        extra_ro_binds: dict[Path, str] | None,
+    ) -> WorkerResult:
+        """Run one attempt and record it in the budget ledger."""
+        spec_dir = Path(spec_dir).resolve()
         if self.backend == "mock":
             started = monotonic()
             if self.mock_runner is None:
@@ -1067,6 +1123,7 @@ class CodexWorker:
                 input_tokens=res.input_tokens, cached_input_tokens=res.cached_input_tokens,
                 output_tokens=res.output_tokens, reasoning_tokens=res.reasoning_tokens,
                 wall_seconds=res.wall_seconds, subagent_spawns=res.subagent_spawns,
+                extra={"timed_out": res.timed_out, "rate_limited": res.rate_limited, "exit_code": res.exit_code},
             )
             return res
 
@@ -1197,8 +1254,6 @@ class CodexWorker:
                     },
                     unregister_sessions_dir=sessions_dir,
                 )
-                if res.rate_limited and self.ledger.quota_guard is not None:
-                    self.ledger.quota_guard.check_can_launch(force=True)
                 return res
             finally:
                 self.ledger.unregister_sessions_dir(sessions_dir)
