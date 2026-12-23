@@ -12,7 +12,7 @@ from qudits_on_qubits.evolution.encodings import canonical_encoding
 from qudits_on_qubits.evolution.oe_candidates import load_skeleton, skeleton_program
 from qudits_on_qubits.evolution.oe_evaluator import assess
 from qudits_on_qubits.evolution.skeleton_fit import (
-    MAX_SKELETON_CZ, _Ansatz, _circuits, cut_requirements, fit_skeleton, skeleton_of,
+    MAX_SKELETON_CZ, _Ansatz, _circuits, _restart, cut_requirements, fit_skeleton, skeleton_of,
 )
 from qudits_on_qubits.evolution.state_workloads import build_workload, evaluate_workload, layout, logical_state
 
@@ -41,11 +41,35 @@ def test_jacobian_and_state_match_qiskit():
     full = ansatz.run(x, jacobian=True)
     circuit, _ = _circuits(4, pairs, (), x, 0.0)
     np.testing.assert_allclose(full[:, 0], Statevector.from_instruction(circuit).data, atol=1e-12)
-    for j in (0, 7, ansatz.parameters - 1):
+    assert full.shape[1] == 1 + ansatz.free == 1 + 2 * ansatz.parameters // 3
+    # The columns are the derivatives with respect to theta and phi only.
+    for j in (0, 5, ansatz.free - 1):
         step = np.zeros_like(x)
-        step[j] = 1e-6
+        step[ansatz.keep[j]] = 1e-6
         numeric = (ansatz.run(x + step)[:, 0] - ansatz.run(x - step)[:, 0]) / 2e-6
         np.testing.assert_allclose(full[:, 1 + j], numeric, atol=1e-8)
+
+
+def test_push_lam_keeps_the_state():
+    pairs = [(0, 1), (1, 2), (0, 2), (1, 2), (0, 1)]
+    ansatz = _Ansatz(3, pairs)
+    x = np.random.default_rng(2).uniform(0, 4 * np.pi, ansatz.parameters)
+    pushed = ansatz.push_lam(x)
+    assert not pushed.reshape(-1, 3)[:, 2].any()
+    a, b = ansatz.run(x)[:, 0], ansatz.run(pushed)[:, 0]
+    np.testing.assert_allclose(b, a * (np.vdot(b, a) / abs(np.vdot(b, a))), atol=1e-12)
+
+
+def test_fit_stops_at_the_residual_threshold():
+    pairs = [(0, 1), (1, 2), (0, 2), (1, 2), (0, 1), (0, 2)]
+    ansatz = _Ansatz(3, pairs)
+    rng = np.random.default_rng(3)
+    x = rng.uniform(0, 2 * np.pi, ansatz.parameters)
+    target = ansatz.run(x)[:, 0]
+    start = x + rng.normal(0, 0.05, x.shape)
+    solved, error, _, nfev = _restart(ansatz, target, start, 400)
+    assert error <= 1e-11 and nfev < 100
+    assert solved.shape == x.shape
 
 
 def test_free_encodings_reach_ghz3_with_five_cz():

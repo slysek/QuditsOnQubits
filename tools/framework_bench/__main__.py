@@ -33,7 +33,7 @@ from .ame46_pipeline import (
 from .analysis import build_report
 from .arm_deepmind import run_deepmind_conf
 from .arm_claude_team import run_claude_team
-from .arm_ga import ga_explore_prob_for_instance, run_ga_map_elites
+from .arm_ga import DEFAULT_ISLANDS, ga_explore_prob_for_instance, run_ga_map_elites
 from .arm_solo import run_solo
 from .arm_swarm import run_swarm
 from .llm import (
@@ -42,6 +42,7 @@ from .llm import (
     OrchestratorClient,
     check_antigravity_proxy,
     discover_codex_auth_files,
+    make_codex_quota_guard,
     read_codex_weekly_status,
 )
 from .problems import AME46_STATES, ROUTED_OBJECTIVES, prepare_spec, spec_bucket, verify_artifact
@@ -62,6 +63,7 @@ DEFAULT_SPECS_ROOT = Path("artifacts/framework_bench/specs")
 DEFAULT_INSTANCES = {
     "bruzda60": "Bruzda60",
     "ame46_routed": "Bruzda60@ibm_heron_r3",
+    "ame46_bellu": "Casas36",
     "qrom": "pair12-b32-wide",
     "croute": "cr64-grid8",
 }
@@ -109,7 +111,7 @@ def cmd_prepare_specs(args: argparse.Namespace) -> int:
             targets.insert(0, ("bruzda60", state))
     for problem, instance in targets:
         dest = root / problem / instance
-        needs_targets = problem in ("bruzda60", "ame46_routed") and instance.split("@", 1)[0] in AME46_STATES
+        needs_targets = problem in ("bruzda60", "ame46_routed", "ame46_bellu") and instance.split("@", 1)[0] in AME46_STATES
         meta = prepare_spec(
             problem,
             dest,
@@ -133,6 +135,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     out_root = args.output.resolve()
     out_root.mkdir(parents=True, exist_ok=True)
     specs_root = args.specs_dir.resolve()
+    guard = make_codex_quota_guard(args.worker_backend, args.min_codex_weekly_remaining)
 
     for problem in args.problem:
         instance = args.instance or DEFAULT_INSTANCES[problem]
@@ -140,7 +143,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         objective = args.objective if problem == "ame46_routed" else "cz"
         spec_dir = specs_root / spec_bucket(problem, objective, args.min_fidelity) / instance
         if not (spec_dir / "meta.json").is_file():
-            needs_targets = problem in ("bruzda60", "ame46_routed") and instance.split("@", 1)[0] in AME46_STATES
+            needs_targets = problem in ("bruzda60", "ame46_routed", "ame46_bellu") and instance.split("@", 1)[0] in AME46_STATES
             prepare_spec(
                 problem,
                 spec_dir,
@@ -172,7 +175,8 @@ def cmd_run(args: argparse.Namespace) -> int:
                 run_dir = out_root / f"{problem}_{instance.replace('@', '__')}_{arm}_s{seed}"
                 if run_dir.exists():
                     if args.resume and (run_dir / "summary.json").is_file():
-                        if arm != "claude_team" or not json.loads((run_dir / "summary.json").read_text()).get("rate_limited"):
+                        previous = json.loads((run_dir / "summary.json").read_text())
+                        if not (previous.get("rate_limited") or previous.get("stopped_by_quota")):
                             print(f"[resume] Skipping completed trial: {run_dir.name}", flush=True)
                             continue
                     if args.resume:
@@ -200,6 +204,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                     "team_size": args.team_size,
                     "max_tokens": args.max_tokens,
                     "max_wall_seconds": args.max_wall_seconds,
+                    "ga_patience": args.ga_patience,
                     "seed_from": str(args.seed_from.resolve()) if args.seed_from is not None else None,
                     "seed_baseline": seed_meta["primary_cost"] if seed_meta is not None else None,
                 }
@@ -210,6 +215,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                     max_tokens=args.max_tokens,
                     max_wall_seconds=args.max_wall_seconds,
                     resume=args.resume,
+                    quota_guard=guard,
                 )
                 worker = CodexWorker(
                     ledger=ledger,
@@ -241,8 +247,9 @@ def cmd_run(args: argparse.Namespace) -> int:
                         problem=problem, spec_dir=spec_dir, run_dir=run_dir, ledger=ledger,
                         worker=worker, orchestrator=orch, rounds=args.ga_rounds,
                         iterations_per_round=args.ga_iters, session_seconds=args.session_seconds,
+                        num_islands=args.ga_islands,
                         seed=seed, parallel_islands=args.parallel, explore_prob=explore_prob,
-                        seed_dir=seed_dir, qarena_dir=args.qarena_dir,
+                        seed_dir=seed_dir, qarena_dir=args.qarena_dir, patience=args.ga_patience,
                     )
                 elif arm == "deepmind_conf":
                     run_deepmind_conf(
@@ -322,6 +329,7 @@ def cmd_ame46_pipeline(args: argparse.Namespace) -> int:
         ga_pool_size=args.ga_pool_size,
         ga_reseed_after=args.ga_reseed_after,
         ga_min_rel_gain=args.ga_min_rel_gain,
+        ga_patience=args.ga_patience,
         session_seconds=args.session_seconds,
         eval_timeout_seconds=args.eval_timeout_seconds,
         state_parallel=args.state_parallel,
@@ -372,7 +380,7 @@ def build_parser() -> argparse.ArgumentParser:
     prep.set_defaults(func=cmd_prepare_specs)
 
     ver = sub.add_parser("verify", help="Verify one artifact against a frozen specification.")
-    ver.add_argument("--problem", choices=("bruzda60", "ame46_routed", "qrom", "croute"), required=True)
+    ver.add_argument("--problem", choices=("bruzda60", "ame46_routed", "ame46_bellu", "qrom", "croute"), required=True)
     ver.add_argument("--spec-dir", type=Path, required=True)
     ver.add_argument("--artifact", type=Path, required=True)
     ver.add_argument("--qarena-dir", type=Path)
@@ -381,7 +389,7 @@ def build_parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="Run clean-room benchmark trials.")
     run.add_argument("--output", type=Path, required=True)
     run.add_argument("--specs-dir", type=Path, default=DEFAULT_SPECS_ROOT)
-    run.add_argument("--problem", choices=("bruzda60", "ame46_routed", "qrom", "croute"), action="append", required=True)
+    run.add_argument("--problem", choices=("bruzda60", "ame46_routed", "ame46_bellu", "qrom", "croute"), action="append", required=True)
     run.add_argument("--instance", help="Override default instance for the selected problem.")
     run.add_argument("--arm", choices=("solo", "ga_map_elites", "deepmind_conf", "swarm", "claude_team"), action="append", required=True)
     run.add_argument("--seed", type=int, action="append", default=None)
@@ -406,6 +414,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--solo-orchestrator", action="store_true")
     run.add_argument("--ga-rounds", type=int, default=4)
     run.add_argument("--ga-iters", type=int, default=3)
+    run.add_argument("--ga-islands", type=int, default=DEFAULT_ISLANDS, help="Number of GA islands (one worker session per island and iteration).")
+    run.add_argument("--ga-patience", type=int, default=5, help="End a GA trial after this many rounds without a cost improvement (0 disables).")
     run.add_argument(
         "--ga-explore-prob",
         type=float,
@@ -418,6 +428,12 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--parallel", type=int, default=4, help="Max concurrent worker teams, islands, or swarm sub-agents.")
     run.add_argument("--seed-from", type=Path, help="Previous experiment or trial directory providing verified warm-start baselines.")
     run.add_argument("--resume", action="store_true", help="Skip trials with summary.json and continue incomplete trials in place.")
+    run.add_argument(
+        "--min-codex-weekly-remaining",
+        type=float,
+        default=0.0,
+        help="Stop launching new Codex workers once weekly remaining quota reaches this percent (default: 0 disables; the short-window wait stays on).",
+    )
     run.add_argument("--team-lead-model", default="claude-opus-5-5", help="Claude team lead model (claude_team arm).")
     run.add_argument("--team-lead-effort", default="xhigh")
     run.add_argument("--team-mate-model", default="claude-opus-5-5")
@@ -495,6 +511,7 @@ def build_parser() -> argparse.ArgumentParser:
     pipe.add_argument("--ga-pool-size", type=int, default=16, help="Maximum number of seed-pool circuits to keep per state and architecture.")
     pipe.add_argument("--ga-reseed-after", type=int, default=0, help="Reseed a plateaued GA island from the pool after this many stagnant rounds (0 disables).")
     pipe.add_argument("--ga-min-rel-gain", type=float, default=0.0, help="Minimum relative primary-cost gain that counts as GA island progress (0 keeps score-based logic).")
+    pipe.add_argument("--ga-patience", type=int, default=5, help="End a GA trial after this many rounds without a cost improvement (0 disables).")
     pipe.add_argument("--session-seconds", type=float, default=1200.0)
     pipe.add_argument("--eval-timeout-seconds", type=float, default=240.0)
     pipe.add_argument("--state-parallel", type=int, default=3, help="Concurrent Phase 1 state coordinators.")

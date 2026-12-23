@@ -33,7 +33,7 @@ from .llm import (
     OrchestratorEndpoint,
     OrchestratorFailoverState,
     WorkerResult,
-    discover_codex_auth_files,
+    make_codex_quota_guard,
     parse_orchestrator_endpoint,
 )
 from .problems import AME46_STATES, ROUTED_OBJECTIVES, prepare_spec, spec_bucket
@@ -348,6 +348,7 @@ def run_ame46_pipeline(
     ga_pool_size: int = 16,
     ga_reseed_after: int = 0,
     ga_min_rel_gain: float = 0.0,
+    ga_patience: int = 5,
     session_seconds: float = 1200.0,
     eval_timeout_seconds: float = 240.0,
     state_parallel: int = 3,
@@ -381,6 +382,8 @@ def run_ame46_pipeline(
         raise ValueError("GA reseed-after rounds must not be negative.")
     if not 0 <= ga_min_rel_gain < 1:
         raise ValueError("GA minimum relative gain must be in [0, 1).")
+    if ga_patience < 0:
+        raise ValueError("GA patience must not be negative.")
     out_root = Path(output_dir).resolve()
     out_root.mkdir(parents=True, exist_ok=True)
     specs_root = Path(specs_dir).resolve()
@@ -401,20 +404,7 @@ def run_ame46_pipeline(
                 parsed_fallbacks.append(parse_orchestrator_endpoint(spec))
     failover_state = OrchestratorFailoverState()
 
-    active_guard = quota_guard
-    if active_guard is None and worker_backend != "mock" and min_codex_weekly_remaining > 0.0:
-        auth_files = discover_codex_auth_files(codex_auth_file)
-        active_guard = CodexQuotaGuard(
-            min_weekly_remaining_percent=min_codex_weekly_remaining,
-            auth_files=auth_files,
-        )
-        st_info = active_guard.current_status(force=True)
-        if st_info:
-            print(
-                f"[quota] Codex weekly remaining={st_info['weekly_remaining_percent']:.1f}% "
-                f"(reserve={min_codex_weekly_remaining:.1f}%, source={st_info.get('auth_file')})",
-                flush=True,
-            )
+    active_guard = quota_guard or make_codex_quota_guard(worker_backend, min_codex_weekly_remaining, codex_auth_file)
 
     report_lock = threading.Lock()
 
@@ -446,7 +436,7 @@ def run_ame46_pipeline(
                     prev_sum = json.loads(sum_path.read_text(encoding="utf-8"))
                 except ValueError:
                     prev_sum = {}
-                if not (prev_sum.get("stopped_by_quota") or (arm == "claude_team" and prev_sum.get("rate_limited"))):
+                if not (prev_sum.get("stopped_by_quota") or prev_sum.get("rate_limited")):
                     print(f"[resume] Skipping completed trial: {run_dir.name}", flush=True)
                     return
                 print(f"[resume] Continuing quota-paused trial: {run_dir.name}", flush=True)
@@ -477,6 +467,7 @@ def run_ame46_pipeline(
             "ga_seed_pool_size": len(seed_pool or []),
             "ga_reseed_after": ga_reseed_after,
             "ga_min_rel_gain": ga_min_rel_gain,
+            "ga_patience": ga_patience,
             "phase1_arm": phase1_arm,
             "team_lead_model": team_lead_model,
             "team_lead_effort": team_lead_effort,
@@ -556,6 +547,7 @@ def run_ame46_pipeline(
                 seed_pool=seed_pool,
                 reseed_after=ga_reseed_after,
                 min_rel_gain=ga_min_rel_gain,
+                patience=ga_patience,
             )
         elif arm == "deepmind_conf":
             run_deepmind_conf(

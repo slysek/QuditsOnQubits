@@ -26,6 +26,13 @@ from .seed_pool import cz_graph_key, same_cz_graph
 _JSON_BLOCK = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL)
 DEFAULT_ISLANDS = 4
 DEFAULT_BINS = 8
+# These problems are searched by CZ interaction graph: one isomorphism class is one niche.
+GRAPH_PROBLEMS = frozenset({"bruzda60", "ame46_routed", "ame46_bellu"})
+GRAPHS_IN_PARALLEL = 3  # number of graphs that the islands develop at the same time
+REL_IMPROVEMENT = 1e-6
+_UNCOUNTED_ORIGINS = frozenset({"seed", "seed_pool", "migration"})
+_COPY_SKIP_NAMES = frozenset({"__pycache__", "diverse_elite.py", "known_graphs.json"})
+_COPY_MAX_BYTES = 5 * 1024 * 1024
 
 
 def ga_explore_prob_for_instance(instance: str, override: float | None) -> float | None:
@@ -56,6 +63,8 @@ Evolve a Python solver script `/work/solution.py` for the benchmark in `/spec/PR
 - Save your best `/work/solution.py` and `/work/notes.txt` after each verified improvement.
 - Stop starting new long runs when fewer than 60 seconds remain.
 - Write at most 6 short lines starting with `DISCOVERY:` or `DEAD_END:` into `/work/notes.txt`.
+- `/work` can already hold the tools, data and `parent_notes.txt` of the session that made the parent. Reuse them.
+- Keep reusable scripts and data in `/work`, not in `/tmp`. The next session on this circuit gets `/work`.
 
 ## Family strategy
 {strategy}
@@ -71,6 +80,17 @@ Evolve a Python solver script `/work/solution.py` for the benchmark in `/spec/PR
 
 ## Problem specification
 {problem_md}
+"""
+
+
+NEW_GRAPH_NOTE = """
+## New graph task
+- The parent is a known circuit. This session must find a different one.
+- `/work/known_graphs.json` lists the known CZ interaction graphs (edges and best primary cost).
+- Find a valid circuit whose CZ interaction graph is not isomorphic to any graph in that file. `rustworkx.is_isomorphic` checks it.
+- The cost of this circuit can be higher than the parent cost. Later sessions improve it.
+- `/work/solution.py` must write the best circuit that has a new graph.
+- If you also find a cheaper circuit on a known graph, submit it too.
 """
 
 
@@ -102,6 +122,7 @@ class ArchiveEntry:
     features: dict[str, float]
     origin: str
     parent_id: str | None
+    graph: tuple | None = None
 
 
 class MapElitesArchive:
@@ -126,7 +147,7 @@ class MapElitesArchive:
         self.min_rel_gain = float(min_rel_gain)
         self.rng = random.Random(seed)
         self._lock = threading.Lock()
-        self.grids: list[dict[tuple[int, int], ArchiveEntry]] = [{} for _ in range(self.num_islands)]
+        self.grids: list[dict[tuple, ArchiveEntry]] = [{} for _ in range(self.num_islands)]
         self.invalid_best: list[ArchiveEntry | None] = [None for _ in range(self.num_islands)]
         self.stagnant_rounds: list[int] = [0 for _ in range(self.num_islands)]
         self._island_best_score: list[float] = [float("-inf") for _ in range(self.num_islands)]
@@ -139,6 +160,39 @@ class MapElitesArchive:
         self.duplicate_count = 0
         self.total_inserted = 0
         self.all_entries: list[ArchiveEntry] = []
+        self._graph_reps: list[tuple] = []
+        self._graph_class_of: dict[tuple, int] = {}
+        self._graph_best: dict[int, float] = {}
+        self._graph_idle: dict[int, int] = {}
+        self._batch_use: dict[int, int] = {}
+
+    def _graph_class(self, key: tuple) -> int:
+        cls = self._graph_class_of.get(key)
+        if cls is None:
+            cls = next((i for i, rep in enumerate(self._graph_reps) if same_cz_graph(key, rep)), None)
+            if cls is None:
+                cls = len(self._graph_reps)
+                self._graph_reps.append(key)
+            self._graph_class_of[key] = cls
+        return cls
+
+    def _cell(self, entry: ArchiveEntry) -> tuple:
+        """Cell of an entry: its CZ graph class, or else its feature bins."""
+        if entry.graph:
+            return ("graph", self._graph_class(entry.graph))
+        f0, f1 = self.feature_names[0], self.feature_names[1]
+        return (self._bin_index(f0, entry.features.get(f0, 0.0)), self._bin_index(f1, entry.features.get(f1, 0.0)))
+
+    def _track_graph(self, cls: int, entry: ArchiveEntry) -> None:
+        """Count accepted entries since the last improvement of the best cost of the class."""
+        cost = math.inf if entry.primary_cost is None else entry.primary_cost
+        best = self._graph_best.get(cls)
+        if best is None:
+            self._graph_best[cls], self._graph_idle[cls] = cost, 0
+        elif cost < best * (1 - REL_IMPROVEMENT):
+            self._graph_best[cls], self._graph_idle[cls] = cost, 0
+        elif entry.origin not in _UNCOUNTED_ORIGINS:
+            self._graph_idle[cls] += 1
 
     def _update_bounds(self, name: str, value: float) -> bool:
         """Expand feature bounds if needed and return True when bounds changed."""
@@ -170,11 +224,10 @@ class MapElitesArchive:
         """Rebuild all island grids after feature bounds expand."""
         if len(self.feature_names) < 2:
             return
-        f0, f1 = self.feature_names[0], self.feature_names[1]
         for idx, grid in enumerate(self.grids):
-            rebuilt: dict[tuple[int, int], ArchiveEntry] = {}
+            rebuilt: dict[tuple, ArchiveEntry] = {}
             for item in grid.values():
-                cell = (self._bin_index(f0, item.features.get(f0, 0.0)), self._bin_index(f1, item.features.get(f1, 0.0)))
+                cell = self._cell(item)
                 prev = rebuilt.get(cell)
                 if prev is None or item.score > prev.score:
                     rebuilt[cell] = item
@@ -205,7 +258,9 @@ class MapElitesArchive:
             c1 = self._update_bounds(f1, entry.features.get(f1, 0.0))
             if c0 or c1:
                 self._rebin_grids()
-            cell = (self._bin_index(f0, entry.features.get(f0, 0.0)), self._bin_index(f1, entry.features.get(f1, 0.0)))
+            cell = self._cell(entry)
+            if entry.graph:
+                self._track_graph(cell[1], entry)
             grid = self.grids[entry.island]
             existing = grid.get(cell)
             if existing is None or entry.score > existing.score:
@@ -305,11 +360,61 @@ class MapElitesArchive:
                 diverse = None
             return primary, diverse
 
+    def begin_batch(self) -> None:
+        """Start one pass over all islands: reset the per-batch graph use counters."""
+        with self._lock:
+            self._batch_use = {}
+
+    def sample_graph_parents(self, island: int) -> tuple[ArchiveEntry | None, ArchiveEntry | None, bool]:
+        """Pick (parent, diverse, new_graph). Each graph class is one niche; see the batch rules below."""
+        with self._lock:
+            quarantined = self.quarantine[island] > 0
+            best_of: dict[int, ArchiveEntry] = {}
+            for idx, grid in enumerate(self.grids):
+                # A quarantined island is isolated in both directions.
+                if idx != island and (quarantined or self.quarantine[idx] > 0):
+                    continue
+                for cell, elite in grid.items():
+                    if cell[0] == "graph" and (cell[1] not in best_of or elite.score > best_of[cell[1]].score):
+                        best_of[cell[1]] = elite
+            cands = sorted(best_of.items(), key=lambda kv: kv[1].score, reverse=True)
+            if not cands:
+                return self.invalid_best[island], None, False
+            cap = math.ceil(self.num_islands / GRAPHS_IN_PARALLEL)
+            limit = 2 * cap
+            if not quarantined and self._batch_use.get(cands[0][0], 0) == 0:
+                pick = cands[0]
+            else:
+                pick = next(
+                    (c for c in cands if self._graph_idle.get(c[0], 0) < limit and self._batch_use.get(c[0], 0) < cap),
+                    None,
+                )
+            new_graph = pick is None
+            if new_graph:
+                pick = self.rng.choice(cands[:3])
+            else:
+                self._batch_use[pick[0]] = self._batch_use.get(pick[0], 0) + 1
+            others = [e for c, e in cands if c != pick[0]]
+            return pick[1], (self.rng.choice(others) if others else None), new_graph
+
+    def known_graphs(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [
+                {"edges": [list(e) for e in rep], "best_primary_cost": self._graph_best.get(i)}
+                for i, rep in enumerate(self._graph_reps)
+            ]
+
+    def best_primary(self) -> float | None:
+        with self._lock:
+            costs = [e.primary_cost for g in self.grids for e in g.values() if e.primary_cost is not None]
+            return min(costs) if costs else None
+
     def migrate_ring(self) -> list[dict[str, Any]]:
         """Migrate each island best in a ring and broadcast the global best elite."""
         migrations: list[dict[str, Any]] = []
         with self._lock:
-            if len(self.feature_names) < 2:
+            # Graph parents are chosen globally, so a ring copy would only duplicate the best graph.
+            if len(self.feature_names) < 2 or self._graph_reps:
                 return migrations
             bests: list[ArchiveEntry | None] = []
             for idx in range(self.num_islands):
@@ -319,7 +424,6 @@ class MapElitesArchive:
             if not valid_bests:
                 return migrations
             global_src, global_best = max(valid_bests, key=lambda pair: pair[1].score)
-            f0, f1 = self.feature_names[0], self.feature_names[1]
 
             def _inject(src_idx: int, dst_idx: int, elite: ArchiveEntry, tag_suffix: str) -> None:
                 if self.quarantine[dst_idx] > 0:
@@ -337,7 +441,7 @@ class MapElitesArchive:
                     origin="migration",
                     parent_id=elite.entry_id,
                 )
-                cell = (self._bin_index(f0, copied.features.get(f0, 0.0)), self._bin_index(f1, copied.features.get(f1, 0.0)))
+                cell = self._cell(copied)
                 existing = self.grids[dst_idx].get(cell)
                 if existing is None or copied.score > existing.score:
                     self.grids[dst_idx][cell] = copied
@@ -371,19 +475,25 @@ class MapElitesArchive:
                 "duplicate_count": self.duplicate_count,
                 "duplicate_ratio": round(self.duplicate_count / max(1, self.total_inserted), 6),
                 "best_entry": asdict(best) if best else None,
+                "graphs": len(self._graph_reps),
+                "graph_stats": sorted(
+                    ({"best_primary_cost": c, "idle": self._graph_idle.get(i, 0)} for i, c in self._graph_best.items()),
+                    key=lambda item: item["best_primary_cost"],
+                ),
             }
 
 
 def _parse_families(raw: str, count: int) -> list[dict[str, str]]:
     """Parse orchestrator JSON families with a clean fallback when formatting drifts."""
+    strategies = [
+        "Focus on exact mathematical structure, symmetries, and algebraic decompositions.",
+        "Build a fast constructive compiler or heuristic algorithm with clean subroutines.",
+        "Combine local search, simulated annealing, or numerical optimization over structured moves.",
+        "Hybridize exact decomposition for high-impact blocks with greedy or beam repair.",
+    ]
+    # Cycle the strategies so that every island gets a family, also for more than 4 islands.
     fallback = [
-        {"name": f"family_{i}", "strategy": s}
-        for i, s in enumerate([
-            "Focus on exact mathematical structure, symmetries, and algebraic decompositions.",
-            "Build a fast constructive compiler or heuristic algorithm with clean subroutines.",
-            "Combine local search, simulated annealing, or numerical optimization over structured moves.",
-            "Hybridize exact decomposition for high-impact blocks with greedy or beam repair.",
-        ])
+        {"name": f"family_{i}", "strategy": strategies[i % len(strategies)]} for i in range(max(count, 1))
     ]
     match = _JSON_BLOCK.search(raw or "")
     text = match.group(1) if match else (raw or "")
@@ -430,6 +540,20 @@ def _artifact_graph_key(path: Path) -> tuple[tuple[int, int], ...] | None:
         return None
 
 
+def _copy_parent_workspace(src: Path, dst: Path, *, top: bool = True) -> None:
+    """Copy the files of the parent session into the new one, so that its tools and data stay."""
+    for item in src.iterdir():
+        # A symlink is skipped: the sandboxed agent could point it at a host file.
+        if item.is_symlink() or item.name.startswith(".") or item.name in _COPY_SKIP_NAMES:
+            continue
+        target = dst / ("parent_notes.txt" if top and item.name == "notes.txt" else item.name)
+        if item.is_dir():
+            target.mkdir(exist_ok=True)
+            _copy_parent_workspace(item, target, top=False)
+        elif item.is_file() and item.stat().st_size <= _COPY_MAX_BYTES:
+            shutil.copy2(item, target)
+
+
 def _island_note(pool_k: int | None) -> str:
     if pool_k is None:
         return ""
@@ -469,6 +593,7 @@ def run_ga_map_elites(
     seed_pool: list[dict] | None = None,
     reseed_after: int = 0,
     min_rel_gain: float = 0.0,
+    patience: int = 5,
 ) -> dict[str, Any]:
     """Run Arm B: orchestrator ideation followed by multi-island MAP-Elites agent evolution."""
     run_dir = Path(run_dir).resolve()
@@ -527,6 +652,13 @@ def run_ga_map_elites(
             except ValueError:
                 pass
 
+    graph_mode = problem in GRAPH_PROBLEMS
+
+    def entry_graph(res: VerificationResult, art_file: Path) -> tuple | None:
+        if not graph_mode or res.status != "accepted":
+            return None
+        return _artifact_graph_key(art_file) or None
+
     archive = MapElitesArchive(num_islands=num_islands, seed=seed, explore_prob=explore_prob, min_rel_gain=min_rel_gain)
     discoveries_path = run_dir / "discoveries.md"
     dead_ends_path = run_dir / "dead_ends.md"
@@ -566,6 +698,7 @@ def run_ga_map_elites(
                     features=feats,
                     origin="seed",
                     parent_id=None,
+                    graph=entry_graph(seed_res, seed_art),
                 ),
                 dims,
             )
@@ -586,7 +719,7 @@ def run_ga_map_elites(
             entry_id=f"pool{pool_k}_i{island_idx}", island=island_idx, code_path=str(item["solution_py"]),
             artifact_sha256=res.artifact_sha256, status=res.status, score=score_result(res),
             primary_cost=res.primary_cost, secondary_cost=res.secondary_cost,
-            features=feats, origin="seed_pool", parent_id=None,
+            features=feats, origin="seed_pool", parent_id=None, graph=entry_graph(res, path),
         )
         archive.reseed(island_idx, entry, dims, reseed_after)
         island_pool[island_idx] = pool_k
@@ -607,6 +740,13 @@ def run_ga_map_elites(
         key = _artifact_graph_key(art_file)
         return key is not None and same_cz_graph(key, main_graph_key)
 
+    round_counts = {"done": 0, "limited": 0, "new_graph": 0}
+
+    def count_session(**kinds: bool) -> None:
+        with notes_lock:
+            for kind, hit in kinds.items():
+                round_counts[kind] += int(hit)
+
     def run_one_iteration(round_idx: int, island_idx: int, iter_idx: int, migration_brief: str) -> None:
         tag = f"r{round_idx}_i{island_idx}_it{iter_idx}"
         session_dir = sessions_root / tag
@@ -626,9 +766,11 @@ def run_ga_map_elites(
                         artifact_sha256=res.artifact_sha256, status=res.status, score=score_result(res),
                         primary_cost=res.primary_cost, secondary_cost=res.secondary_cost,
                         features=feats, origin="within-team", parent_id=None,
+                        graph=entry_graph(res, art_file),
                     ),
                     dims,
                 )
+            count_session(done=True)
             return
         if ledger.is_exhausted():
             return
@@ -638,7 +780,11 @@ def run_ga_map_elites(
         session_dir.mkdir(parents=True, exist_ok=True)
         daemon.add_work_dir(session_dir)
 
-        parent, diverse = archive.sample_parents(island_idx)
+        if graph_mode:
+            parent, diverse, new_graph = archive.sample_graph_parents(island_idx)
+        else:
+            parent, diverse = archive.sample_parents(island_idx)
+            new_graph = False
         parent_code = (
             Path(parent.code_path).read_text(encoding="utf-8", errors="replace")
             if parent and Path(parent.code_path).is_file()
@@ -649,10 +795,16 @@ def run_ga_map_elites(
             if diverse and Path(diverse.code_path).is_file()
             else ""
         )
+        parent_dir = sessions_root / Path(parent.code_path).stem if parent else None
+        if parent_dir is not None and parent_dir.is_dir():
+            _copy_parent_workspace(parent_dir, session_dir)
         if parent_code:
             (session_dir / "solution.py").write_text(parent_code, encoding="utf-8")
         if diverse_code:
             (session_dir / "diverse_elite.py").write_text(diverse_code, encoding="utf-8")
+        if new_graph:
+            (session_dir / "known_graphs.json").write_text(json.dumps(archive.known_graphs(), indent=2), encoding="utf-8")
+            count_session(new_graph=True)
 
         with notes_lock:
             notes_text = (
@@ -668,7 +820,8 @@ def run_ga_map_elites(
             seconds=effective_sec,
             eval_timeout=int(eval_timeout_seconds),
             strategy=family["strategy"],
-            island_note=_island_note(island_pool[island_idx] if archive.quarantine[island_idx] > 0 else None),
+            island_note=_island_note(island_pool[island_idx] if archive.quarantine[island_idx] > 0 else None)
+            + (NEW_GRAPH_NOTE if new_graph else ""),
             origin=origin,
             parent_score=parent.score if parent else 0.0,
             parent_primary=parent.primary_cost if parent else None,
@@ -687,7 +840,7 @@ def run_ga_map_elites(
             notes=notes_text,
             problem_md=problem_md,
         )
-        worker.run_session(
+        session = worker.run_session(
             actor=f"ga_{tag}",
             prompt=prompt,
             work_dir=session_dir,
@@ -697,6 +850,11 @@ def run_ga_map_elites(
             timeout_seconds=float(effective_sec),
             extra_ro_binds=extra_ro,
         )
+        if session.rate_limited:
+            # A limit outage is not a try, and the unchanged parent must not enter the archive.
+            count_session(limited=True)
+            return
+        count_session(done=True)
         with notes_lock:
             _append_notes(session_dir, discoveries_path, dead_ends_path, tag)
 
@@ -740,18 +898,25 @@ def run_ga_map_elites(
             features=feats,
             origin=origin,
             parent_id=parent.entry_id if parent else None,
+            graph=entry_graph(res, art_file),
         )
         if not locked_out(island_idx, res, art_file):
             archive.admit(entry, dims)
 
     try:
         migration_brief = ""
+        stopped_early = None
+        best_so_far = archive.best_primary()
+        idle_rounds = 0
         for round_idx in range(1, rounds + 1):
             if ledger.is_exhausted():
                 break
+            for key in round_counts:
+                round_counts[key] = 0
             for iter_idx in range(1, iterations_per_round + 1):
                 if ledger.is_exhausted():
                     break
+                archive.begin_batch()
                 workers = max(1, min(parallel_islands, num_islands))
                 with ThreadPoolExecutor(max_workers=workers) as pool:
                     futures = [
@@ -760,7 +925,15 @@ def run_ga_map_elites(
                     ]
                     for fut in futures:
                         fut.result()
+            if round_counts["limited"] and not round_counts["done"]:
+                continue  # every session was rate limited: this round says nothing about stagnation
             archive.end_round()
+            if graph_mode:
+                print(
+                    f"[ga-graphs] r{round_idx} graphs={archive.summary()['graphs']} "
+                    f"new_graph_sessions={round_counts['new_graph']}",
+                    flush=True,
+                )
             if reseed_after > 0:
                 for island_idx in range(1, num_islands):
                     if next_pool >= len(pool_seeds):
@@ -776,6 +949,18 @@ def run_ga_map_elites(
                         flush=True,
                     )
                     next_pool += 1
+            current = archive.best_primary()
+            if current is not None and (best_so_far is None or current < best_so_far * (1 - REL_IMPROVEMENT)):
+                idle_rounds = 0
+            else:
+                idle_rounds += 1
+            if current is not None and (best_so_far is None or current < best_so_far):
+                best_so_far = current
+            # Past runs had later records after at most 4 idle rounds, so 5 loses none of them.
+            if patience > 0 and idle_rounds >= patience:
+                stopped_early = round_idx
+                print(f"[ga-patience] stop after r{round_idx}: no improvement in {idle_rounds} rounds", flush=True)
+                break
             if round_idx < rounds and not ledger.is_exhausted():
                 migs = archive.migrate_ring()
                 migration_log.append({"round": round_idx, "migrations": migs})
@@ -809,6 +994,8 @@ def run_ga_map_elites(
         "submissions": len(daemon.records),
         "best": daemon.best,
         "stopped_by_quota": bool(ledger.quota_guard and ledger.quota_guard.stop_triggered),
+        "stopped_early": stopped_early,
+        "rate_limited": bool(getattr(ledger, "rate_limited_actors", None)),
     }
     (run_dir / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return summary

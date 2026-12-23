@@ -26,10 +26,11 @@ _POOL_SOLUTION_PY = (
 
 
 def cz_graph_key(artifact: dict) -> tuple[tuple[int, int], ...]:
-    """Return the sorted unique logical CZ pairs of an artifact."""
+    """Return the sorted unique logical CZ pairs of an artifact (`ops`, or `u_ops` for Bell+U artifacts)."""
+    ops = artifact["ops"] if "ops" in artifact else artifact.get("u_ops", [])
     pairs = {
         (min(int(op[1]), int(op[2])), max(int(op[1]), int(op[2])))
-        for op in artifact.get("ops", [])
+        for op in ops
         if op and op[0] == "cz"
     }
     return tuple(sorted(pairs))

@@ -18,8 +18,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from time import perf_counter
+from time import perf_counter, sleep
 
+from .codex_quota import backoff_delay, is_quota_error
 from .oe_candidates import MAX_BYTES
 from .oe_evaluator import CACHE_DIRECTORY, WARM_STARTS
 from .oe_mock import _CURRENT
@@ -38,6 +39,7 @@ MAX_DISCOVERY_BYTES = 4096
 DEFAULT_SECONDS = 900
 MAX_SESSION_SECONDS = 7200
 KILL_GRACE_SECONDS = 10
+MAX_QUOTA_RETRIES = 6
 EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 _MODEL = re.compile(r"[A-Za-z0-9._:/-]{1,100}")
 TASK = """# One iteration of a circuit search
@@ -298,6 +300,23 @@ def _run(argv, task, session, seconds, env):
             return True
 
 
+def _quota_failed(events):
+    """Return True if the session events show a failed turn with an API limit error."""
+    try:
+        lines = events.read_text(errors="replace").splitlines()
+    except OSError:
+        return False
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "turn.failed" \
+                and is_quota_error(json.dumps(event.get("error") or "")):
+            return True
+    return False
+
+
 def _keep_discoveries(session, path):
     """Append at most MAX_NOTES DISCOVERY lines of the session to the discoveries of the campaign."""
     try:
@@ -351,7 +370,17 @@ class AgentClient:
         (session / "TASK.md").write_text(task, encoding="utf-8")
         env = _tool_env()
         started = perf_counter()
-        timed_out = _run(_argv(self.settings, session, env), task, session, self.settings["seconds"], env)
+        events = session / "events.jsonl"
+        for attempt in range(MAX_QUOTA_RETRIES + 1):
+            timed_out = _run(_argv(self.settings, session, env), task, session, self.settings["seconds"], env)
+            if (timed_out or (session / CANDIDATE).is_file() or attempt == MAX_QUOTA_RETRIES
+                    or not _quota_failed(events)):
+                break
+            # The wait cannot break the campaign limit: the parent campaign process kills the whole process
+            # group at that limit, with or without a wait. A wait only delays the early stop signal like a
+            # long session does, and a killed campaign resumes from its checkpoint.
+            events.rename(session / f"events.attempt{attempt + 1}.jsonl")
+            sleep(backoff_delay(attempt))
         self.last_usage = session_usage(session / "events.jsonl")
         (session / "usage.json").write_text(json.dumps({"usage": self.last_usage, "timed_out": timed_out,
             "seconds": perf_counter() - started, "phase": phase}), encoding="utf-8")

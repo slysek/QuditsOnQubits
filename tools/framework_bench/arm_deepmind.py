@@ -606,6 +606,7 @@ def run_deepmind_conf(
         "best": daemon.best,
         "wiki_best": wiki.best_record,
         "stopped_by_quota": bool(ledger.quota_guard and ledger.quota_guard.stop_triggered),
+        "rate_limited": bool(ledger.rate_limited_actors),
     }
     (run_dir / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return summary

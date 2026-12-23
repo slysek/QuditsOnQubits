@@ -6,6 +6,29 @@ Notable changes to QuditsOnQubits are recorded here, using the
 
 ## [Unreleased]
 
+### Added
+
+- `fit_circuit` in `tools/framework_bench/fast_sim.py`. It fits all U angles
+  and, if you want, the encodings of a U + CZ circuit to the target state.
+- Options `--ga-patience` and `--min-codex-weekly-remaining` of the
+  `framework_bench run` command.
+
+### Changed
+
+- GA arm of `tools/framework_bench`: for `bruzda60`, `ame46_routed` and
+  `ame46_bellu`, one CZ interaction graph is one archive niche. The islands
+  develop several graphs in parallel. A child session starts with the files of
+  the session that made its parent. A trial ends after 5 rounds without a
+  better cost.
+- The skeleton fit solves for two angles per U gate and stops at convergence.
+
+### Fixed
+
+- Codex sessions that an API limit stopped now wait and run again. In
+  `framework_bench`, `--resume` repeats failed sessions.
+- The swarm arm no longer fails with more than 4 workers after an unreadable
+  coordinator reply.
+
 ## [0.1.2] - 2026-09-19
 
 ### Added

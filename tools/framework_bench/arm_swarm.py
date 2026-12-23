@@ -65,14 +65,15 @@ Solve or strictly improve the benchmark in `/spec/PROBLEM.md`.
 
 def _parse_tasks(raw: str, count: int) -> list[dict[str, str]]:
     """Parse coordinator JSON task assignments with a clean fallback."""
+    strategies = [
+        "Exploit algebraic symmetries, local-basis reductions, and exact block decompositions.",
+        "Build a fast constructive compiler or targeted layout/routing search in Python or C++.",
+        "Run structured local search, pruning, and continuous angle refits around the current best.",
+        "Hybridize the best subroutines, fuse SWAP/CZ pairs, and eliminate bottleneck layers.",
+    ]
+    # Cycle the strategies so that every worker gets a task, also for more than 4 workers.
     fallback = [
-        {"name": f"worker_{i}", "strategy": s}
-        for i, s in enumerate([
-            "Exploit algebraic symmetries, local-basis reductions, and exact block decompositions.",
-            "Build a fast constructive compiler or targeted layout/routing search in Python or C++.",
-            "Run structured local search, pruning, and continuous angle refits around the current best.",
-            "Hybridize the best subroutines, fuse SWAP/CZ pairs, and eliminate bottleneck layers.",
-        ])
+        {"name": f"worker_{i}", "strategy": strategies[i % len(strategies)]} for i in range(max(count, 1))
     ]
     match = _JSON_BLOCK.search(raw or "")
     text = match.group(1) if match else (raw or "")
@@ -332,6 +333,7 @@ def run_swarm(
             "task": task["name"],
             "exit_code": res.exit_code,
             "timed_out": res.timed_out,
+            "rate_limited": res.rate_limited,
             "last_message": res.last_message[-800:],
         }
 
@@ -395,6 +397,7 @@ def run_swarm(
         "submissions": len(daemon.records),
         "best": daemon.best,
         "stopped_by_quota": bool(ledger.quota_guard and ledger.quota_guard.stop_triggered),
+        "rate_limited": bool(ledger.rate_limited_actors),
     }
     (run_dir / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return summary
