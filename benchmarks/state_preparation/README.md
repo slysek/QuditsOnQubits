@@ -1,6 +1,6 @@
 # State preparation results
 
-Snapshot: **23 November 2026**. The manifest covers **58 saved records** and the comparison inputs.
+Snapshot: **23 December 2026**. The manifest covers **59 saved records** and the comparison inputs.
 
 ## Canonical preparation and harness results
 
@@ -52,6 +52,7 @@ Changing the qudit dimension also changes the target. Cross-dimension counts do 
 | [aharonov3](../../quantum_circuits/aharonov3/logical/results.json) | 6 | 9 | 4 | 0 |
 | [aklt4](../../quantum_circuits/aklt4/logical/results.json) | 8 | 16 | 11 | 4 |
 | [ame44](../../quantum_circuits/ame44/logical/results.json) | 8 | 8 | 2 | 0 |
+| [ame44_bell](../../quantum_circuits/ame44_bell/logical/results.json) | 8 | 13 | 5 | 0 |
 | [ame45](../../quantum_circuits/ame45/logical/results.json) | 12 | 41 | 33 | 52 |
 | [ame47](../../quantum_circuits/ame47/logical/results.json) | 12 | 84 | 31 | 52 |
 | [ame48](../../quantum_circuits/ame48/logical/results.json) | 12 | 13 | 3 | 52 |
