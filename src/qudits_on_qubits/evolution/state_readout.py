@@ -1,6 +1,5 @@
 """Build a checked offline readout with an explicit coupling map."""
 
-import numpy as np
 from qiskit import QuantumCircuit
 
 from qudits_on_qubits.benchmarks.theta_continuation.hardware_compilation import (
@@ -8,24 +7,22 @@ from qudits_on_qubits.benchmarks.theta_continuation.hardware_compilation import 
 )
 from .decoders import block_decoder, decoder_circuit
 from .encodings import canonical_encoding
-from .state_workloads import evaluate_workload
+from .state_workloads import evaluate_workload, layout, party_encodings
 
 
 def compile_readout(name, circuit, encoding, edges, *, seeds=(0,)):
     """Check the state, decode it and route its terminal measurement offline.
 
-    The encoding is one 4 x 3 isometry for all qutrits or an n x 4 x 3 array with one per qutrit.
+    Supply one encoding for all parties or a separate encoding for each party.
     """
     source = evaluate_workload(name, circuit, encoding, tolerance=1e-10)
     if not source["is_valid"]:
         raise ValueError("The source state does not pass the limit")
     graph = _validate_edges(circuit.num_qubits, edges)
     seeds = _validate_seeds(seeds)
-    encodings = np.asarray(encoding, dtype=complex)
-    if encodings.ndim == 2:
-        encodings = np.stack([encodings] * (circuit.num_qubits // 2))
+    encodings = party_encodings(name, encoding)
     decoded = circuit.compose(decoder_circuit(encodings))
-    result = evaluate_workload(name, decoded, canonical_encoding(3), tolerance=1e-10)
+    result = evaluate_workload(name, decoded, canonical_encoding(layout(name)[1]), tolerance=1e-10)
     if not result["is_valid"]:
         raise ValueError("The decoded state does not pass the limit")
     native, native_error, _ = _native(decoded, seeds[0])

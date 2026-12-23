@@ -23,7 +23,7 @@ from .menu import (
 from .oe_agent import MAX_SESSION_SECONDS
 from .oe_evaluator import (ENCODING_MODES, MAX_RESTARTS, MAX_SECONDS, OBJECTIVE_ERROR, OBJECTIVES, REPRESENTATIONS,
                            _fit_options, _limits)
-from .state_workloads import AME46_STATES, AME46_TARGETS, GENERATED_BASELINES
+from .state_workloads import AME44_BELL, AME46_STATES, AME46_TARGETS, GENERATED_BASELINES
 from .oe_run import (
     MAX_ITERATIONS, MAX_WORKERS, METHODS, OFFLINE_LABELS, OFFLINE_MODELS, read_prompt_notes, run_campaign,
 )
@@ -306,7 +306,8 @@ STATE_CHOICES = (("ghz3", "GHZ3 graph state: 3 qutrits on 6 qubits"),
                  ("ame47", "AME(4,7): 4 parties on 12 qubits with 1 unused level per block"),
                  ("ame53", "AME(5,3) on 10 qubits"),
                  ("ame55", "AME(5,5) on 15 qubits"),
-                 ("ame48", "AME(4,8): 4 parties on 12 qubits with no unused levels"))
+                 ("ame48", "AME(4,8): 4 parties on 12 qubits with no unused levels"),
+                 (AME44_BELL, "Non-stabilizer AME(4,4) for the Bell inequality on 8 qubits"))
 ENCODING_CHOICES = (("fixed", "keep the baseline encoding of each party (qutrit or AME(4,6) party)"),
                     ("free", "fit one encoding per party; the decoder cost is reported apart"))
 PROCESSOR_CHOICES = (("none", "no processor: rank by the logical CZ count"),
@@ -334,7 +335,8 @@ def _search_settings(states, skeleton, single):
     so one restart is the default there.
     """
     ame46 = any(state in AME46_STATES for state in states)
-    slow = ame46 or any(state in ("ame43", "dicke4", "cluster4", "aklt4", "ame45", "ame47", "ame48", "ame53", "ame55") for state in states)
+    slow = ame46 or any(state in ("ame43", AME44_BELL, "dicke4", "cluster4", "aklt4",
+                                  "ame45", "ame47", "ame48", "ame53", "ame55") for state in states)
     options = []
     if not single:
         options += ["--workers", str(ask_int("Parallel workers", 4, 1, MAX_WORKERS,

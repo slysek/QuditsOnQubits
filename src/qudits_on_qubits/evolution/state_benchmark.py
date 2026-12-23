@@ -22,7 +22,8 @@ from .encodings import canonical_encoding
 from .evaluator import evaluate
 from .models import EvaluationTask
 from .state_workloads import (
-    PHASE_GRAPH_EDGES, GENERATED_BASELINES, _gf8_times_w, _prepare, build_workload, encoded_target, evaluate_workload, layout,
+    AME44_BELL, PHASE_GRAPH_EDGES, GENERATED_BASELINES, _gf8_times_w, _prepare, build_workload, encoded_target,
+    evaluate_workload, layout,
 )
 from .targets import controlled_z_d, fourier_d
 
@@ -57,11 +58,49 @@ def _phase_graph_reference(state: str) -> QuantumCircuit:
     return circuit
 
 
+def _ame44_bell_reference() -> QuantumCircuit:
+    """Prepare the 64 signed amplitudes with two temporary products and no extra qubits."""
+    # Let x = a XOR c XOR 3 and y = a XOR b XOR 3. Registers C and B hold x and y.
+    # Set p_i = x_i * y_i. The sign is (-1) to the power
+    # 1 + x0 + y0 + y1 + x0*x1 + y0*y1 + x1*y0 + p0*p1 + a0 + a0*p0 + a1*p1.
+    # The initial global phase supplies the constant term.
+    circuit = QuantumCircuit(8, name=AME44_BELL, global_phase=np.pi)
+    circuit.h([2, 3, 4, 5])
+    circuit.z([2, 3, 4])
+    circuit.cz(4, 5)
+    circuit.cz(2, 3)
+    # Each Margolus gate writes p_i into a zero bit of A.
+    for bit in (0, 1):
+        x, y = 4 + bit, 2 + bit
+        circuit.ry(np.pi / 4, bit)
+        circuit.cx(x, bit)
+        circuit.ry(np.pi / 4, bit)
+        circuit.cx(y, bit)
+        circuit.ry(-np.pi / 4, bit)
+        circuit.cx(x, bit)
+        circuit.ry(-np.pi / 4, bit)
+    circuit.cz(0, 1)
+    circuit.cz(5, 2)
+    # H maps the products to the phases of the four possible values of a.
+    circuit.h([0, 1])
+    circuit.z(0)
+    # Recover b and c. The fourth register must contain a XOR b XOR c.
+    for bit in (0, 1):
+        circuit.cx(bit, bit + 4)
+        circuit.cx(bit + 2, bit + 6)
+        circuit.cx(bit, bit + 2)
+        circuit.cx(bit + 4, bit + 6)
+    circuit.x([2, 3, 4, 5])
+    return circuit
+
+
 def _state_reference(state: str) -> QuantumCircuit:
     """Build a canonical reference with U and CZ gates and no additional qubits."""
     n, _, q = layout(state)
     if state in PHASE_GRAPH_EDGES:
         circuit = _phase_graph_reference(state)
+    elif state == AME44_BELL:
+        circuit = _ame44_bell_reference()
     elif state == "ame48":
         circuit = QuantumCircuit(12, name=state)
         circuit.h(range(6))
@@ -110,11 +149,11 @@ def ensure_state_baseline(state: str, output: Path) -> None:
            "circuit_artifact": "circuit.qpy", "encoding_artifact": "encoding.npy"}
     (output / "summary.json").write_bytes(_json({"results": [row]}))
     files = {path.name: _hash(path.read_bytes()) for path in output.iterdir() if path.is_file()}
+    reference = "qudit_graph" if state in PHASE_GRAPH_EDGES else "schmidt_isometries"
+    reference = {"ame48": "gf8_linear", AME44_BELL: AME44_BELL}.get(state, reference)
     (output / "manifest.json").write_bytes(_json({
         "configuration": {"state": state, "method": "canonical_direct", "tolerance": TOLERANCE,
-                          "reference": ("gf8_linear" if state == "ame48" else "qudit_graph"
-                                        if state in PHASE_GRAPH_EDGES else "schmidt_isometries"),
-                          "seed_transpiler": 0},
+                          "reference": reference, "seed_transpiler": 0},
         "versions": {"numpy": np.__version__, "qiskit": qiskit.__version__}, "files": files,
     }))
 

@@ -34,7 +34,15 @@ PHASE_GRAPH_EDGES = {
     "cluster4": ((0, 1, 1), (1, 2, 1), (2, 3, 1)),
 }
 PHASE_GRAPH_EDGES["ame55"] = PHASE_GRAPH_EDGES["ame53"]
-GENERATED_BASELINES = QUTRIT_BENCHMARKS + tuple(AME_DIMENSIONS)
+AME44_BELL = "ame44_bell"
+# AME44_Bell_notes.pdf, Eqs. (1) and (2). The indices of H_s are a and c.
+_BELL_SIGNS = (
+    ("+--+", "++--", "-+-+", "----"),
+    ("++-+", "---+", "-+--", "-+++"),
+    ("---+", "+---", "-+--", "--+-"),
+    ("--+-", "+++-", "+---", "+-++"),
+)
+GENERATED_BASELINES = QUTRIT_BENCHMARKS + tuple(AME_DIMENSIONS) + (AME44_BELL,)
 # One representative of each local-unitary class: Bruzda60 is LU-equivalent to Pandya60, and
 # HZ_rotated288_real to HZ96. With free encodings, the equivalent states are the same problem.
 # Casas36 is the complex AME(4,6) state of Casas et al., arXiv:2504.05394, Eq. 26-27.
@@ -59,7 +67,7 @@ def layout(name):
     """Return (parties, levels per party, qubits per party). Party k uses the qubits q*k to q*k+q-1."""
     if name in AME46_STATES:
         return 4, 6, 3
-    if name == AME44:
+    if name in (AME44, AME44_BELL):
         return 4, 4, 2
     if name == AME64:
         return 6, 4, 2
@@ -107,6 +115,19 @@ def _ame44_vector():
         for b in range(4):
             # GF(4) addition is XOR of the bit pairs. Party 0 (a) is the lowest digit.
             vector[a + 4 * b + 16 * (a ^ b) + 64 * (a ^ _gf4_times_w(b))] = 0.25
+    vector.setflags(write=False)
+    return vector
+
+
+@lru_cache(maxsize=1)
+def _ame44_bell_vector() -> np.ndarray:
+    """Return the non-stabilizer AME(4,4) state for the projector Bell inequality."""
+    vector = np.zeros(4**4, dtype=complex)
+    for s, matrix in enumerate(_BELL_SIGNS):
+        for a, row in enumerate(matrix):
+            for c, sign in enumerate(row):
+                index = a + 4 * (a ^ s) + 16 * c + 64 * (c ^ s)
+                vector[index] = (1 if sign == "+" else -1) / 8
     vector.setflags(write=False)
     return vector
 
@@ -186,6 +207,8 @@ def logical_state(name):
         return _ame46_vector(name, str(ame46_targets_path()))
     if name == AME44:
         return _ame44_vector()
+    if name == AME44_BELL:
+        return _ame44_bell_vector()
     if name == AME64:
         return _ame64_vector()
     if name in AME_DIMENSIONS:
@@ -232,6 +255,14 @@ def describe(name, encoding_mode):
                  f" on {q * n} qubits from physical zero.",
                  "Each party and each pair of parties is maximally entangled with the rest.",
                  "Qubits 3k, 3k+1 and 3k+2 hold party k."]
+    elif name == AME44_BELL:
+        unit, units = "party", "parties"
+        lines = ["Prepare the non-stabilizer AME(4,4) state on 8 qubits from physical zero.",
+                 "Use indices a, c and s from 0 to 3.",
+                 "The amplitude of |a, a XOR s, c, c XOR s> is H_s[a,c]/8. All other amplitudes are zero.",
+                 "Each row lists the signs of H_s in order of increasing c. Each entry is +1 or -1.",
+                 *(f"H_{s} = " + " ".join(rows) for s, rows in enumerate(_BELL_SIGNS)),
+                 "Party k uses qubits 2k and 2k+1. Qubit 2k holds the low bit."]
     elif name == AME44:
         unit, units = "party", "parties"
         lines = [f"Prepare the AME(4,4) state with {n} parties of {d} levels on {q * n} qubits from physical zero:"
@@ -277,7 +308,9 @@ def describe(name, encoding_mode):
         lines = [f'Prepare the qutrit graph state "{name}" with {n} qutrits on {q * n} qubits from physical zero.',
                  f"Graph edges (qutrit pair, weight mod 3): {edges}.",
                  "Qubits 2k and 2k+1 hold qutrit k."]
-    if encoding_mode == "free":
+    if encoding_mode == "free" and d == 1 << q:
+        lines.append(f"Each party can use any unitary {d} x {d} encoding. The evaluator reports the decoder cost separately.")
+    elif encoding_mode == "free":
         lines.append(f"Each {unit} can use any {d}-dimensional subspace of its {count} qubits, with any basis in it,"
                      " as its encoding. The evaluator fits the encodings too and adds a separate decoder that is"
                      " not counted.")
