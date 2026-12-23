@@ -140,6 +140,8 @@ def test_campaign_resume_uses_saved_population_and_skips_diagnostics(tmp_path, m
 @pytest.mark.skipif(not _socketpair_works(), reason="The sandbox blocks the asyncio socket pair")
 def test_openevolve_resumes_a_real_population(tmp_path, monkeypatch):
     api = pytest.importorskip("openevolve.api")
+    from openevolve.database import ProgramDatabase
+
     baseline = tmp_path / "baseline"
     _baseline(baseline)
     output = tmp_path / "campaign"
@@ -154,15 +156,28 @@ def test_openevolve_resumes_a_real_population(tmp_path, monkeypatch):
                    iterations=2, restarts=1, timeout_seconds=5, cpu_seconds=5)
     with pytest.raises(KeyboardInterrupt):
         oe_run._run_campaign(baseline, output, **options)
-    checkpoint, completed = latest_checkpoint(output)
+    first, completed = latest_checkpoint(output)
     assert completed == 1
-    previous = {path.name for path in (checkpoint / "programs").glob("*.json")}
+    previous = {path.stem for path in (first / "programs").glob("*.json")}
+    # Only the checkpoint should supply the programs for the second iteration.
+    (output / "population").rename(tmp_path / "original_population")
+    restored = []
+    load = ProgramDatabase.load
+
+    def record_load(database, path):
+        load(database, path)
+        if Path(path) == first:
+            # MAP-Elites can replace a program during the next iteration.
+            restored.append((database.last_iteration, set(database.programs)))
+
+    monkeypatch.setattr(ProgramDatabase, "load", record_load)
     monkeypatch.setattr(api, "run_evolution", evolve)
     result = oe_run._run_campaign(baseline, output, **options, resume=True)
     assert result["saved"]["is_valid"]
+    assert restored == [(1, previous)]
     checkpoint, completed = latest_checkpoint(output)
     assert completed == 2
-    assert previous <= {path.name for path in (checkpoint / "programs").glob("*.json")}
+    assert json.loads((checkpoint / "metadata.json").read_text())["last_iteration"] == 2
     assert resume_operation(output) == result
 
 

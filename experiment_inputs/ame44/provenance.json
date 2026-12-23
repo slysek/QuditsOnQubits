@@ -1,0 +1,22 @@
+{
+  "state": "ame44_bell",
+  "target": "Equations (1) and (2) in AME44_Bell_notes.pdf. The function target() in scripts/search_ame44_bell.py gives all 64 signed amplitudes.",
+  "files": {
+    "canonical.qpy": {
+      "source": "The local ame44_bell baseline uses canonical encoding on eight qubits and 18 CZ gates before measurement.",
+      "sha256": "629a36913b584a66f4eeab1b3e7e79728537e6ed2b794aaec8856285b96db98d"
+    },
+    "loss13.txt": {
+      "source": "The linear program in optimize_loss() gives the penalties for 13 settings. The table uses a scale factor of eight.",
+      "sha256": "d0d7c802260273e6ebc19e8612fc4915ce1ce0c8508f7b65574cc3af50e34cf2"
+    },
+    "projector.json": {
+      "source": "A search over 15 local Pauli bases per party gave 251 settings. The file includes a lower bound certificate and local strategies.",
+      "sha256": "1f148a1f613d1479d4610323867914fd4727b33ed4c996d41022a6c63e677869"
+    },
+    "robust.json": {
+      "source": "The search removed groups of settings from the 589-setting test and optimized the weights again. The function robust() expands 62 integer weights into 343 settings.",
+      "sha256": "9ab5d72f40096ab9728e1b75ce3896da2c1b688cc0edce133cfda72e03352933"
+    }
+  }
+}

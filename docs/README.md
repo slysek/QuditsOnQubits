@@ -17,6 +17,7 @@ Start with the [state preparation harness](harness.md), its
 
 ## Research and extension
 
+- [Short AME(4,4) Bell tests in Polish](ame44_short_bell.md) with measurement plans and local bounds.
 - [Current state preparation results](../benchmarks/state_preparation/README.md): checked comparisons and source files.
 - [Harness research log in Polish](pipeline-ewolucji-stanow.md): development history and earlier campaigns.
 - [Roadmap](roadmap.md): current scope and proposed next milestones.

@@ -81,7 +81,7 @@ def test_progress_ignores_a_missing_log(tmp_path, capsys):
 def test_ideation_has_no_client_timeout_or_harness_token_cap(tmp_path, monkeypatch,
                                                           ideation, model, expected_tokens):
     pytest.importorskip("openevolve")
-    import httpx
+    import httpx2 as httpx  # openai uses httpx2 as its HTTP client
     import openai
 
     config = tmp_path / "model.yaml"
