@@ -521,6 +521,17 @@ def test_child_does_not_start_if_log_creation_fails(tmp_path, monkeypatch):
             Child([sys.executable], str(tmp_path), tmp_path / "absent" / "log.jsonl", os.environ.copy(), fd)
 
 
+def test_child_closes_all_pipes_after_the_provider_exits_before_its_input(tmp_path):
+    with workspace_lock(tmp_path) as fd:
+        child = Child([sys.executable, "-c", ""], str(tmp_path), tmp_path / "log.jsonl", os.environ.copy(), fd)
+        child.process.wait(timeout=30)
+        with pytest.raises(BrokenPipeError):
+            child.send({"type": "user"})
+        child.close(1)
+    process = child.process
+    assert process.stdin.closed and process.stdout.closed and process.stderr.closed
+
+
 def test_child_cleans_process_and_pipes_after_selector_failure(tmp_path, monkeypatch):
     import selectors
 

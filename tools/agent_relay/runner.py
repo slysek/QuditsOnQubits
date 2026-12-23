@@ -9,6 +9,7 @@ import signal
 import subprocess
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
 
 from .protocol import RESULT_SCHEMA, ClaudeProtocol, CodexProtocol, Protocol
@@ -52,7 +53,9 @@ class Child:
             handle.close()
         if self.process is not None:
             for name in ("stdin", "stdout", "stderr"):
-                getattr(self.process, name).close()
+                # After a failed send, close() tries to send the buffered input again.
+                with suppress(BrokenPipeError):
+                    getattr(self.process, name).close()
 
     def send(self, message: dict | None) -> None:
         if message is not None:

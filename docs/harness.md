@@ -38,7 +38,7 @@ Leakage probability is the square of the leakage norm.
 | --- | --- |
 | Qutrit graph states | `two_qutrit`, `ghz3`, `ame43` |
 | Other qutrit states | `aharonov3`, `dicke4`, `cluster4`, `aklt4` |
-| Other AME states | `ame44`, `ame45`, `ame47`, `ame48`, `ame64` |
+| Other AME states | `ame44`, `ame44_bell`, `ame45`, `ame47`, `ame48`, `ame64` |
 | AME(4,6) | `Bruzda60`, `Pandya60prime`, `HZ96`, `Casas36` |
 
 Published circuits live in [`quantum_circuits/`](../quantum_circuits/README.md).

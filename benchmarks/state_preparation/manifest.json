@@ -1,5 +1,5 @@
 {
-  "date": "2026-11-23",
+  "date": "2026-12-23",
   "records": [
     "quantum_circuits/Bruzda60/ibm_heron_r2",
     "quantum_circuits/Bruzda60/ibm_heron_r3",
@@ -31,6 +31,7 @@
     "quantum_circuits/ame44/iqm_garnet",
     "quantum_circuits/ame44/iqm_sirius",
     "quantum_circuits/ame44/logical",
+    "quantum_circuits/ame44_bell/logical",
     "quantum_circuits/ame45/logical",
     "quantum_circuits/ame47/logical",
     "quantum_circuits/ame48/logical",
@@ -218,6 +219,9 @@
     "quantum_circuits/ame44/iqm_sirius/results.json": "02e2d3fc1a3d8387d100913a8d4bfb2328497f6a322ad853aacba8d4b6f1619d",
     "quantum_circuits/ame44/logical/circuit.qpy": "7106527abacb9a9c98e851b2eb45d95dd86e90d641ace02fa834bf4492910a69",
     "quantum_circuits/ame44/logical/results.json": "e551486db8ba85de1b91f7b7464e2a74340d060a88c2c78355515d944d0ce7f7",
+    "quantum_circuits/ame44_bell/logical/circuit.qpy": "f72e967575b9e2b46e4a3ff4e0a7910ac86d4c3fc587b7ed7084b9ed24265647",
+    "quantum_circuits/ame44_bell/logical/decoder.qpy": "ab013c1f576d66af95c09ebd0dd25b01f8dad862225c9c73771f178ac3e3c915",
+    "quantum_circuits/ame44_bell/logical/results.json": "0c6d9d2e1cdb2608b30ec2e6b540a504251bd73e1bc76db252e4a7de9defe2e3",
     "quantum_circuits/ame45/logical/circuit.qpy": "e9f5c4f3a8f7816a59972675cef9a172422f839fd7b82821023a7465a197cd53",
     "quantum_circuits/ame45/logical/decoder.qpy": "da69657409e3baed622afe779db540a8feb2a0d8bb0baa6cf0497858600495e5",
     "quantum_circuits/ame45/logical/results.json": "ff754b4887a151fb1226c0fbf09d7863d3af114a0af70a3c3b7aab9212159e18",
